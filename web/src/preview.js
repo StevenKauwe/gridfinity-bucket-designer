@@ -81,6 +81,7 @@ function ensureViewer(container) {
   controls.dampingFactor = 0.08;
 
   let meshes = [];
+  let revision = 0;
   let raf = 0;
   function animate() {
     raf = requestAnimationFrame(animate);
@@ -111,13 +112,19 @@ function ensureViewer(container) {
   }
 
   async function setMeshes(items, kernel) {
-    const geometries = await Promise.all(items.map((item) => previewGeometry(item.bytes || item.stlBytes, kernel)));
+    const mine = ++revision;
+    // Release the last preview before allocating another batch of GPU buffers.
     clearMeshes();
     const colors = [0xf59e0b, 0x2563eb, 0x16a34a, 0xdc2626, 0x7c3aed, 0x0891b2, 0xea580c];
     const worldBox = new THREE.Box3();
 
-    items.forEach((item, index) => {
-      const geom = geometries[index];
+    for (const [index, item] of items.entries()) {
+      const geom = await previewGeometry(item.bytes || item.stlBytes, kernel);
+      // A newer preview may have started while the lazy loader was pending.
+      if (mine !== revision) {
+        geom.dispose();
+        return false;
+      }
 
       const material = new THREE.MeshStandardMaterial({
         color: item.color || colors[index % colors.length],
@@ -137,9 +144,9 @@ function ensureViewer(container) {
       mesh.updateMatrixWorld(true);
       const box = geom.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
       worldBox.union(box);
-    });
+    }
 
-    if (worldBox.isEmpty()) return;
+    if (worldBox.isEmpty()) return true;
 
     const center = new THREE.Vector3();
     worldBox.getCenter(center);
@@ -155,6 +162,7 @@ function ensureViewer(container) {
     controls.target.set(0, 0, max / 4);
     controls.update();
     resize();
+    return true;
   }
 
   function dispose() {
@@ -187,7 +195,7 @@ export async function openPreviewScene(items, label) {
   overlay.classList.add("open");
   const canvas = overlay.querySelector(".preview-canvas");
   const v = ensureViewer(canvas);
-  await v.setMeshes(items, kernel);
+  if (!await v.setMeshes(items, kernel)) return;
 
   const meta = overlay.querySelector(".preview-meta");
   if (meta) {
@@ -202,7 +210,7 @@ export async function openPreview(stlBytes, label) {
   overlay.classList.add("open");
   const canvas = overlay.querySelector(".preview-canvas");
   const v = ensureViewer(canvas);
-  await v.setMeshes([{ bytes: stlBytes, label, x: 0, y: 0, z: 0 }], kernel);
+  if (!await v.setMeshes([{ bytes: stlBytes, label, x: 0, y: 0, z: 0 }], kernel)) return;
 
   const meta = overlay.querySelector(".preview-meta");
   if (meta) {
