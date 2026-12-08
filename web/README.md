@@ -114,3 +114,36 @@ branch). After the first deploy, the site will be at
 - All SCAD includes are mounted into the WASM filesystem at the same paths
   they use locally (`/scad/...`, `/vendor/gridfinity-rebuilt-openscad/...`),
   so the `use <../vendor/...>` directives resolve identically.
+
+## Rust/WASM preview mesh
+
+**Preview 3D** and **Preview All** decode binary STL faces in a small Rust/WASM
+kernel. It emits a single interleaved position/normal buffer for WebGL and
+computes mesh bounds in the same pass. The input STL, OpenSCAD worker, export
+and editor are unchanged. The browser requests the 1,534-byte module only when
+a preview starts, in parallel with the CAD work. Its fixed linear memory is
+320 KiB; the final geometry still requires 72 bytes per triangle. Unsupported
+WASM/SIMD, ASCII, and Magics-color files use the original Three.js path.
+
+On headless Chromium 142 (Linux, software-rendered), median CPU mesh-preparation
+times for three shipped STL fixtures were:
+
+| Triangles | Original Three.js | Rust/WASM |
+| ---: | ---: | ---: |
+| 760 | 0.23 ms | 0.07 ms |
+| 25,608 | 10.27 ms | 2.10 ms |
+| 143,020 | 51.10 ms | 11.20 ms |
+
+Four warmups and 15 alternating paired samples per fixture; small cases
+batched. These are not whole-CAD-render or GPU frame timings. For an actual
+1×1 bucket, a baseline/candidate Chromium run produced identical preview
+pixels and identical downloaded STL bytes.
+
+- `npm test` checks every vertex/normal bit and the bounds against the pinned
+  Three.js loader, including a 143,020-triangle input. Fallback cases are
+  covered too.
+- `npm run test:e2e` exercises import → preview → export in the real browser.
+- `npm run bench:preview` repeats the diagnostic benchmark; timing is not a CI gate.
+- Rebuild the shipped binary with `../rust/preview-mesh/build.sh` from `web/`.
+  With rustup installed, the build uses its pinned toolchain and WASM target.
+  A static checkout can be served directly without installing Rust.

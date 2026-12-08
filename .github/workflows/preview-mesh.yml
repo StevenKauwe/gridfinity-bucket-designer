@@ -1,0 +1,33 @@
+name: Rust preview parity
+on:
+  pull_request:
+    paths:
+      - "rust/preview-mesh/**"
+      - "web/**"
+      - ".github/workflows/preview-mesh.yml"
+permissions:
+  contents: read
+jobs:
+  check:
+    # The lockfile's Playwright browser supports Noble, not Ubuntu 26.04.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Rebuild pinned WASM and compare to the shipped file
+        working-directory: rust/preview-mesh
+        run: |
+          rustup show active-toolchain
+          ./build.sh
+          git diff --exit-code -- ../../web/wasm/preview-mesh.wasm
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - working-directory: web
+        run: |
+          npm ci
+          npm test
+          npx playwright install --with-deps chromium
+          npx playwright test tests/e2e/preview.spec.js

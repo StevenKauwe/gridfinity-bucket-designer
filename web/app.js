@@ -12,7 +12,7 @@ import {
 import { validateProject } from "./src/validate.js";
 import { naiveSplitBucket, balancedBaseplateAxisCells } from "./src/split.js";
 import { generateBucketStl, generateBaseplateStl } from "./src/cad.js";
-import { openPreview, openPreviewScene } from "./src/preview.js";
+import { openPreview, openPreviewScene, warmPreview } from "./src/preview.js";
 
 // JSZip from CDN for multi-file export.
 import JSZip from "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm";
@@ -644,8 +644,9 @@ document.getElementById("previewStl").addEventListener("click", async () => {
   if (!b) { alert("Select a bucket to preview."); return; }
   try {
     await withProgress("Rendering preview…", async () => {
+      void warmPreview();
       const stl = await generateBucketStl(b, state.project);
-      openPreview(stl, b.name || b.id);
+      await openPreview(stl, b.name || b.id);
     });
   } catch (err) { console.error(err); alert("Preview failed: " + err.message); }
 });
@@ -654,6 +655,7 @@ document.getElementById("previewAll").addEventListener("click", async () => {
   if (!state.project.buckets.length) { alert("No buckets to preview."); return; }
   try {
     await withProgress("Rendering preview...", async () => {
+      void warmPreview();
       const items = [];
       for (const bucket of state.project.buckets) {
         items.push({
@@ -665,7 +667,7 @@ document.getElementById("previewAll").addEventListener("click", async () => {
           mirrorY: true,
         });
       }
-      openPreviewScene(items, "All buckets");
+      await openPreviewScene(items, "All buckets");
     });
   } catch (err) { console.error(err); alert("Preview all failed: " + err.message); }
 });
