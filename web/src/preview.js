@@ -1,7 +1,8 @@
 // 3D STL preview using Three.js (loaded from jsdelivr ESM CDN).
 // Lazily initializes a singleton viewer overlay; reuse across previews.
 import * as THREE from "three";
-import { STLLoader } from "three/addons/loaders/STLLoader.js";
+import { getPreviewKernel, previewGeometry } from "./preview-mesh.js";
+export { getPreviewKernel as warmPreview } from "./preview-mesh.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 
 let viewer = null;
@@ -109,17 +110,14 @@ function ensureViewer(container) {
     meshes = [];
   }
 
-  function setMeshes(items) {
+  async function setMeshes(items, kernel) {
+    const geometries = await Promise.all(items.map((item) => previewGeometry(item.bytes || item.stlBytes, kernel)));
     clearMeshes();
-    const loader = new STLLoader();
     const colors = [0xf59e0b, 0x2563eb, 0x16a34a, 0xdc2626, 0x7c3aed, 0x0891b2, 0xea580c];
     const worldBox = new THREE.Box3();
 
     items.forEach((item, index) => {
-      const stlBytes = item.bytes || item.stlBytes;
-      const buf = stlBytes.buffer.slice(stlBytes.byteOffset, stlBytes.byteOffset + stlBytes.byteLength);
-      const geom = loader.parse(buf);
-      geom.computeVertexNormals();
+      const geom = geometries[index];
 
       const material = new THREE.MeshStandardMaterial({
         color: item.color || colors[index % colors.length],
@@ -136,7 +134,6 @@ function ensureViewer(container) {
       scene.add(mesh);
       meshes.push(mesh);
 
-      geom.computeBoundingBox();
       mesh.updateMatrixWorld(true);
       const box = geom.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
       worldBox.union(box);
@@ -184,12 +181,13 @@ function stlStats(items) {
   return { triangles, bytes };
 }
 
-export function openPreviewScene(items, label) {
+export async function openPreviewScene(items, label) {
+  const kernel = await getPreviewKernel();
   const overlay = ensureOverlay();
   overlay.classList.add("open");
   const canvas = overlay.querySelector(".preview-canvas");
   const v = ensureViewer(canvas);
-  v.setMeshes(items);
+  await v.setMeshes(items, kernel);
 
   const meta = overlay.querySelector(".preview-meta");
   if (meta) {
@@ -198,12 +196,13 @@ export function openPreviewScene(items, label) {
   }
 }
 
-export function openPreview(stlBytes, label) {
+export async function openPreview(stlBytes, label) {
+  const kernel = await getPreviewKernel();
   const overlay = ensureOverlay();
   overlay.classList.add("open");
   const canvas = overlay.querySelector(".preview-canvas");
   const v = ensureViewer(canvas);
-  v.setMeshes([{ bytes: stlBytes, label, x: 0, y: 0, z: 0 }]);
+  await v.setMeshes([{ bytes: stlBytes, label, x: 0, y: 0, z: 0 }], kernel);
 
   const meta = overlay.querySelector(".preview-meta");
   if (meta) {
