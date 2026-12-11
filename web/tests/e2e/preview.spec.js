@@ -4,6 +4,18 @@ import { expect, test } from "@playwright/test";
 import { defaultBucket, defaultProject } from "../../src/models.js";
 
 test("preview uses Rust and leaves the exported STL untouched", async ({ page }) => {
+  await page.addInitScript(() => {
+    window.previewDraws = 0;
+    const gl = WebGL2RenderingContext.prototype;
+    for (const name of ["drawArrays", "drawElements"]) {
+      const draw = gl[name];
+      gl[name] = function (...args) {
+        window.previewDraws++;
+        return draw.apply(this, args);
+      };
+    }
+  });
+
   const project = defaultProject();
   project.buckets.push(defaultBucket("sample", { x: 0, y: 0, w: 1, d: 1 }, { x: 0, y: 0, w: 42, d: 42 }));
   const requests = [];
@@ -26,12 +38,38 @@ test("preview uses Rust and leaves the exported STL untouched", async ({ page })
   }
   const original = await exportHash();
   expect(requests.some((path) => path.endsWith("/wasm/preview-mesh.wasm"))).toBe(false);
+  const overlay = page.locator("#preview-overlay");
+  const drawCount = () => page.evaluate(() => window.previewDraws);
+  async function expectNoDrawsWhileClosed() {
+    await expect(overlay).toBeHidden();
+    const draws = await page.evaluate(async () => {
+      const before = window.previewDraws;
+      for (let i = 0; i < 6; i++) {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      }
+      return window.previewDraws - before;
+    });
+    expect(draws).toBe(0);
+  }
+
   await page.locator("#previewAll").click();
-  await expect(page.locator("#preview-overlay.open canvas")).toBeVisible({ timeout: 120000 });
-  await expect(page.locator(".preview-meta")).toContainText("triangles");
+  await expect(overlay.locator("canvas")).toBeVisible({ timeout: 120000 });
+  await expect(overlay.locator(".preview-meta")).toContainText("triangles");
+  await expect.poll(drawCount).toBeGreaterThan(0);
   expect(requests.filter((path) => path.endsWith("/wasm/preview-mesh.wasm"))).toHaveLength(1);
   expect(requests.some((path) => path.endsWith("/STLLoader.js"))).toBe(false);
-  await page.locator(".preview-close").click();
+  await overlay.getByRole("button", { name: "Close preview" }).click();
+  await expectNoDrawsWhileClosed();
+  const previousDraws = await drawCount();
+
+  await page.locator(".move-handle circle").click({ timeout: 10000 });
+  await page.locator("#previewStl").click();
+  await expect(overlay).toBeVisible();
+  await expect(overlay.locator(".preview-meta")).toContainText("sample");
+  await expect.poll(drawCount).toBeGreaterThan(previousDraws);
+  await page.keyboard.press("Escape");
+  await expectNoDrawsWhileClosed();
+
   expect(await exportHash()).toEqual(original);
   expect(failures).toEqual([]);
 });
