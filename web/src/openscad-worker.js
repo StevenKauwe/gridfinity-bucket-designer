@@ -64,11 +64,21 @@ function mkdirP(instance, dir) {
 async function ensureMounted(instance) {
   if (_mounted) return;
   const root = siteRoot();
-  for (const rel of SCAD_FILES) {
-    const url = new URL(rel, root).href;
-    const res = await fetch(url).catch(() => null);
-    if (!res || !res.ok) continue;
-    const text = await res.text();
+  // Capture each outcome immediately. Consume in list order without waiting
+  // for unrelated downloads after a failure, or accumulating unhandled rejections.
+  const sources = SCAD_FILES.map(async (rel) => {
+    try {
+      const res = await fetch(new URL(rel, root).href).catch(() => null);
+      return { ok: true, text: res?.ok ? await res.text() : null };
+    } catch (error) {
+      return { ok: false, error };
+    }
+  });
+  for (const [index, rel] of SCAD_FILES.entries()) {
+    const source = await sources[index];
+    if (!source.ok) throw source.error;
+    const text = source.text;
+    if (text === null) continue;
     const path = "/" + rel;
     mkdirP(instance, path.substring(0, path.lastIndexOf("/")));
     instance.FS.writeFile(path, text);
