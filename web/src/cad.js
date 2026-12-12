@@ -16,15 +16,22 @@ const BASEPLATE_SCAD = "scad/baseplate.scad";
 //   3. shipped cache/{scad-stem}/{hash}.stl (precomputed by the Python
 //      backend at build time — instant for common configs)
 const _mem = new Map();
+const _pending = new Map();
+let memBytes = 0;
+let cacheGeneration = {};
 const MEM_LIMIT = 32;
+const MEM_BYTE_LIMIT = 24 * 1024 * 1024;
 const LS_LIMIT = 1024 * 1024 * 12; // 12 MB localStorage budget
 const LS_PREFIX = "stl-cache:";
 const CACHE_DIR = "cache";
 
-async function cacheKey(scadPath, params) {
+function cacheSignature(scadPath, params) {
   const keys = Object.keys(params).sort();
-  const sig = `${scadPath}::` + keys.map((k) => `${k}=${formatParam(params[k])}`).join("|");
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sig));
+  return `${scadPath}::` + keys.map((k) => `${k}=${formatParam(params[k])}`).join("|");
+}
+
+async function hashSignature(signature) {
+  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(signature));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
@@ -84,38 +91,59 @@ async function tryShippedCache(scadPath, key) {
   return null;
 }
 
-async function cachedRender(scadPath, params) {
-  const key = await cacheKey(scadPath, params);
-
-  const memHit = _mem.get(key);
-  if (memHit) return memHit;
-
-  const lsHit = lsRead(key);
-  if (lsHit) { _mem.set(key, lsHit); return lsHit; }
-
-  const shipped = await tryShippedCache(scadPath, key);
-  if (shipped) {
-    _mem.set(key, shipped);
-    lsWrite(key, shipped);
-    return shipped;
+// Admit bytes through the same FIFO budget regardless of which tier found them.
+function remember(signature, bytes) {
+  const cost = bytes.buffer.byteLength;
+  if (cost > MEM_BYTE_LIMIT) return;
+  while (_mem.size >= MEM_LIMIT || memBytes + cost > MEM_BYTE_LIMIT) {
+    const [oldKey, oldBytes] = _mem.entries().next().value;
+    _mem.delete(oldKey);
+    memBytes -= oldBytes.buffer.byteLength;
   }
+  _mem.set(signature, bytes);
+  memBytes += cost;
+}
 
-  const stl = await renderStl(scadPath, params);
-  if (_mem.size >= MEM_LIMIT) _mem.delete(_mem.keys().next().value);
-  _mem.set(key, stl);
-  lsWrite(key, stl);
-  return stl;
+async function loadOrRender(scadPath, params, signature, generation) {
+  const key = await hashSignature(signature);
+  const persisted = lsRead(key);
+  const bytes = persisted ?? await tryShippedCache(scadPath, key) ?? await renderStl(scadPath, params);
+  // Existing callers still get their result, but not a cache write after a clear.
+  if (generation === cacheGeneration) {
+    remember(signature, bytes);
+    if (!persisted) lsWrite(key, bytes);
+  }
+  return bytes;
+}
+
+async function cachedRender(scadPath, params) {
+  const signature = cacheSignature(scadPath, params);
+  if (_mem.has(signature)) return _mem.get(signature);
+  if (_pending.has(signature)) return _pending.get(signature);
+
+  const generation = cacheGeneration;
+  const job = loadOrRender(scadPath, params, signature, generation).finally(() => {
+    // Don't evict a newer request for this key if the cache was cleared.
+    if (generation === cacheGeneration) _pending.delete(signature);
+  });
+  _pending.set(signature, job);
+  return job;
 }
 
 export function clearRenderCache() {
+  cacheGeneration = {};
   _mem.clear();
+  memBytes = 0;
+  _pending.clear();
   Object.keys(localStorage)
     .filter((k) => k.startsWith(LS_PREFIX))
     .forEach((k) => localStorage.removeItem(k));
 }
 
 // Exported for the precompute script: same key the browser will look up.
-export { cacheKey };
+export async function cacheKey(scadPath, params) {
+  return hashSignature(cacheSignature(scadPath, params));
+}
 
 export function renderGeometry(bucket, project) {
   const cell = project.grid.cell_mm;

@@ -10,8 +10,10 @@ to GitHub Pages, open from anywhere — no backend.
 the browser than native OpenSCAD on Apple Silicon** (typical 1×1 bin: ~1 s
 native, ~5–10 s WASM). Three caching tiers paper over this:
 
-1. **In-memory cache** — same-session repeats are instant.
-2. **localStorage cache** — persists across reloads, ~12 MB budget.
+1. **In-memory cache** — same-session repeats skip hashing and cache I/O. It
+   retains up to 32 meshes or 24 MiB of STL buffers, whichever fills first.
+2. **localStorage cache** — best-effort persistence across reloads, subject to
+   the browser's storage quota.
 3. **Precomputed CDN cache** — `web/cache/<scad-stem>/<sha256>.stl.gz`. Run
    `uv run python web/scripts/precompute.py` once locally; the default
    matrix (1×1..6×6 bins at 3u/6u/8u, magnets on/off, baseplates 1×1..6×6
@@ -22,7 +24,9 @@ native, ~5–10 s WASM). Three caching tiers paper over this:
 
 Edit `web/scripts/precompute.py` to extend the matrix (more heights,
 scoop variants, etc.) — the JS side keys on a SHA-256 hash that both Python
-and JavaScript compute identically.
+and JavaScript compute identically. Concurrent requests for the same mesh
+share all lookup and CAD work. Clearing the cache does not cancel a pending
+preview or export, but its result cannot repopulate the cleared cache.
 
 ## Run locally
 
@@ -41,7 +45,7 @@ resolve correctly; opening `index.html` via `file://` won't work.)
 ```bash
 cd web
 npm install
-npm test          # 16 unit tests for validate/split/cad-dispatcher
+npm test          # unit tests for validation, splitting, CAD, and preview
 npm run e2e:install
 npm run test:e2e  # browser-based WASM render parity tests (Playwright)
 ```
