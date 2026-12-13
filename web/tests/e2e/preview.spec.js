@@ -122,3 +122,57 @@ test("a replacement preview releases the last mesh before decoding; only the lat
   expect(result.attached).toBe(1);
   expect(result.label).toContain("latest");
 });
+
+test("an erased corner stays editable but cannot become a misleading STL", async ({ page }) => {
+  const project = defaultProject();
+  project.buckets.push(defaultBucket("corner", { x: 0, y: 0, w: 2, d: 2 }, { x: 0, y: 0, w: 84, d: 84 }));
+  const cadRequests = [];
+  const downloads = [];
+  page.on("request", r => {
+    const path = new URL(r.url()).pathname;
+    if (/\/cache\/standard\/|\/openscad-worker\.js$|\/preview-mesh\.wasm$/.test(path)) cadRequests.push(path);
+  });
+  page.on("download", d => downloads.push(d.suggestedFilename()));
+  await page.goto("/");
+  await page.locator("#jsonFile").setInputFiles({
+    name: "corner.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await expect(page.locator(".bucket-cell")).toHaveCount(4);
+
+  await page.locator('#tools [data-tool="erase"]').click();
+  await page.locator('.bucket-cell[data-cx="1"][data-cy="1"]').click();
+  await expect(page.locator(".bucket-cell")).toHaveCount(3);
+  await expect(page.locator("#issues .error")).toContainText("Preview and STL export need a filled rectangle.");
+
+  await page.locator(".move-handle circle").click();
+  for (const selector of ["#previewStl", "#previewAll", "#exportStl", "#exportBundle"]) {
+    const waiting = page.waitForEvent("dialog", { timeout: 8000 });
+    const click = page.locator(selector).click();
+    const dialog = await waiting;
+    try {
+      expect(dialog.message()).toContain("Fill the missing cells or make separate rectangular buckets.");
+    } finally {
+      await dialog.dismiss();
+      await click;
+    }
+  }
+  expect(cadRequests).toEqual([]);
+  expect(downloads).toEqual([]);
+  await expect(page.locator("#preview-overlay.open")).toHaveCount(0);
+
+  const json = page.waitForEvent("download");
+  await page.locator("#exportJson").click();
+  const saved = JSON.parse(await readFile(await (await json).path(), "utf8"));
+  expect(saved.buckets[0].cells_xy).toEqual([[0, 0], [0, 1], [1, 0]]);
+  const direct = await page.evaluate(async (layout) => {
+    const { generateBucketStl } = await import("/src/cad.js");
+    try {
+      await generateBucketStl(layout.buckets[0], layout);
+      return "Unexpected STL";
+    } catch (err) {
+      return err.message;
+    }
+  }, saved);
+  expect(direct).toContain("Preview and STL export need a filled rectangle.");
+  expect(cadRequests).toEqual([]);
+});

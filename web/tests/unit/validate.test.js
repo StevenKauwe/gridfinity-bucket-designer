@@ -29,6 +29,30 @@ describe("validateProject", () => {
     expect(validateProject(makeProject(bucket("a", 0, 0)))).toEqual([]);
   });
 
+  it("reports an erased corner until the layout is a filled rectangle", () => {
+    const b = bucket("a", 0, 0, 2, 2);
+    b.cells_xy.pop();
+    const issues = validateProject(makeProject(b));
+    expect(issues).toEqual([expect.objectContaining({
+      severity: "error", bucket_id: "a", code: "NON_RECTANGULAR_BUCKET",
+      message: expect.stringContaining("filled rectangle"),
+    })]);
+    expect(isValid(issues)).toBe(false);
+
+    // Repeating a remaining cell does not replace the missing corner.
+    b.cells_xy.push([0, 0]);
+    expect(validateProject(makeProject(b)).map(i => i.code)).toContain("NON_RECTANGULAR_BUCKET");
+    b.cells_xy[3] = [1, 1];
+    expect(validateProject(makeProject(b))).toEqual([]);
+  });
+
+  it("accepts a filled rectangle with a fractional body or a legacy missing cell list", () => {
+    const b = bucket("fractional", 1, 0, 2, 1, { bodyX: 39.25, bodyW: 87.1 });
+    expect(validateProject(makeProject(b))).toEqual([]);
+    delete b.cells_xy;
+    expect(validateProject(makeProject(b))).toEqual([]);
+  });
+
   it("overlapping bases and bodies are errors", () => {
     const p = makeProject(
       bucket("a", 0, 0, 2, 2),

@@ -83,13 +83,15 @@ export function isCellsRectangular(b) {
   const cells = b.cells_xy || [];
   if (cells.length === 0) return true;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const unique = new Set();
   for (const [x, y] of cells) {
+    unique.add(cellKey(x, y));
     if (x < minX) minX = x; if (y < minY) minY = y;
     if (x > maxX) maxX = x; if (y > maxY) maxY = y;
   }
   const w = maxX - minX + 1;
   const d = maxY - minY + 1;
-  return cells.length === w * d;
+  return unique.size === w * d;
 }
 
 // Hydrate an old-format bucket (no cells_xy) from its base_cells rectangle.
