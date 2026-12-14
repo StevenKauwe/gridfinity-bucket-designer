@@ -2,6 +2,7 @@
 import {
   defaultProject as _defaultProject,
   defaultBucket,
+  cloneProject,
   hydrateBucketCells,
   bucketCellSet,
   cellKey,
@@ -759,14 +760,14 @@ document.getElementById("exportJson").addEventListener("click", () => {
   triggerDownload(blob, "gridfinity-project.json");
 });
 
-async function renderBucketAll(bucket) {
+async function renderBucketAll(bucket, project) {
   let parts = [bucket];
   if (bucket.split && bucket.split.enabled && bucket.split.strategy === "naive") {
-    parts = naiveSplitBucket(bucket, state.project);
+    parts = naiveSplitBucket(bucket, project);
   }
   const out = [];
   for (const p of parts) {
-    const stl = await generateBucketStl(p, state.project);
+    const stl = await generateBucketStl(p, project);
     const filename = parts.length === 1 ? `${p.id}.stl` : `${bucket.id}/${p.id}.stl`;
     out.push({ name: filename, bytes: stl });
   }
@@ -801,15 +802,15 @@ async function withProgress(label, fn) {
 
 document.getElementById("exportStl").addEventListener("click", async () => {
   if (!state.project.buckets.length) { alert("No buckets to export."); return; }
-  const ids = state.selectedId
-    ? [state.selectedId]
-    : state.project.buckets.map((b) => b.id);
+  const selectedId = state.selectedId;
   try {
+    const project = cloneProject(state.project);
+    const ids = selectedId ? [selectedId] : project.buckets.map((b) => b.id);
     await withProgress("Rendering…", async () => {
       const exports = [];
       for (const id of ids) {
-        const b = state.project.buckets.find((x) => x.id === id);
-        if (b) exports.push(...(await renderBucketAll(b)));
+        const b = project.buckets.find((x) => x.id === id);
+        if (b) exports.push(...(await renderBucketAll(b, project)));
       }
       if (exports.length === 1) {
         triggerDownload(new Blob([exports[0].bytes], { type: "model/stl" }), exports[0].name);
@@ -866,11 +867,13 @@ document.getElementById("exportBaseplate").addEventListener("click", async () =>
 
 document.getElementById("exportBundle").addEventListener("click", async () => {
   try {
+    // The manifest and every mesh belong to the same click-time project.
+    const project = cloneProject(state.project);
     await withProgress("Rendering bundle…", async () => {
       const zip = new JSZip();
-      zip.file("project.json", JSON.stringify(state.project, null, 2));
-      for (const b of state.project.buckets) {
-        for (const e of await renderBucketAll(b)) {
+      zip.file("project.json", JSON.stringify(project, null, 2));
+      for (const b of project.buckets) {
+        for (const e of await renderBucketAll(b, project)) {
           zip.file(`stl/${b.id}/${e.name.replace(/^[^/]+\//, "")}`, e.bytes);
         }
       }
