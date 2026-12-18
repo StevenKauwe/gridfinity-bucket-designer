@@ -3,6 +3,7 @@ import {
   defaultProject as _defaultProject,
   defaultBucket,
   hydrateBucketCells,
+  parseImportedProject,
   bucketCellSet,
   cellKey,
   recomputeBoundsFromCells,
@@ -885,16 +886,15 @@ document.getElementById("loadJson").addEventListener("click", () => {
 document.getElementById("jsonFile").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  const text = await f.text();
   try {
+    const imported = parseImportedProject(await f.text());
     snapshot();
-    state.project = JSON.parse(text);
-    hydrateAllBuckets();
+    state.project = imported;
     syncToolbarFromProject();
     selectBucket(null);
     render();
   } catch (err) {
-    alert("Invalid JSON: " + err.message);
+    alert("Could not load project: " + err.message);
   }
 });
 

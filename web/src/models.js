@@ -69,6 +69,21 @@ export function cloneProject(project) {
   return JSON.parse(JSON.stringify(project));
 }
 
+// A bucket ID is both an editor selection key and an STL/archive path.
+// Validate the detached import before it can replace the current project.
+export function parseImportedProject(text) {
+  const project = JSON.parse(text);
+  const ids = new Set();
+  for (const bucket of project.buckets) {
+    if (ids.has(bucket.id)) {
+      throw new Error(`Duplicate bucket ID ${JSON.stringify(bucket.id)}. Give each bucket a unique ID.`);
+    }
+    ids.add(bucket.id);
+  }
+  for (const bucket of project.buckets) hydrateBucketCells(bucket);
+  return project;
+}
+
 // ────────── Polyomino helpers ──────────
 
 export function cellKey(x, y) { return `${x},${y}`; }
