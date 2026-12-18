@@ -480,6 +480,7 @@ window.addEventListener("mouseup", () => {
     selectBucket(id);
   }
   if (dragState.draftEl) dragState.draftEl.remove();
+  if (dragState.kind === "move-bucket") syncPropsPanel();
   dragState = null;
   render();
 });
@@ -598,8 +599,8 @@ bindCheckbox("propOnlyCornersHoles", (b, v) => (b.only_corners_holes = v));
 bindPropInput("propScoop", (b, v) => (b.scoop = Math.max(0, Math.min(1, +v))));
 bindPropInput("propStyleTab", (b, v) => (b.style_tab = +v));
 
-// Base bbox edits move/resize the polyomino: x/y translate, w/d resize the
-// rectangle and replace cells_xy with a filled rectangle of the new size.
+// Base x/y translates the fitted body. A base width/depth change rebuilds a
+// filled rectangle of the requested size.
 function bindBaseBbox(id, fn) {
   document.getElementById(id).addEventListener("change", (e) => {
     const b = state.project.buckets.find((x) => x.id === state.selectedId);
@@ -607,6 +608,7 @@ function bindBaseBbox(id, fn) {
     snapshot();
     const cell = state.project.grid.cell_mm;
     fn(b, +e.target.value, cell);
+    syncPropsPanel();
     render();
   });
 }
