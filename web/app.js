@@ -9,7 +9,7 @@ import {
   translateBucketCells,
   rotateBucketCells90,
 } from "./src/models.js";
-import { validateProject } from "./src/validate.js";
+import { assertRectangularBuckets, validateProject } from "./src/validate.js";
 import { naiveSplitBucket, balancedBaseplateAxisCells } from "./src/split.js";
 import { generateBucketStl, generateBaseplateStl } from "./src/cad.js";
 import { openPreview, openPreviewScene, warmPreview } from "./src/preview.js";
@@ -643,6 +643,7 @@ document.getElementById("previewStl").addEventListener("click", async () => {
   const b = state.project.buckets.find((x) => x.id === state.selectedId);
   if (!b) { alert("Select a bucket to preview."); return; }
   try {
+    assertRectangularBuckets([b]);
     await withProgress("Rendering preview…", async () => {
       void warmPreview();
       const stl = await generateBucketStl(b, state.project);
@@ -654,6 +655,7 @@ document.getElementById("previewStl").addEventListener("click", async () => {
 document.getElementById("previewAll").addEventListener("click", async () => {
   if (!state.project.buckets.length) { alert("No buckets to preview."); return; }
   try {
+    assertRectangularBuckets(state.project.buckets);
     await withProgress("Rendering preview...", async () => {
       void warmPreview();
       const items = [];
@@ -804,13 +806,12 @@ document.getElementById("exportStl").addEventListener("click", async () => {
   const ids = state.selectedId
     ? [state.selectedId]
     : state.project.buckets.map((b) => b.id);
+  const buckets = ids.map((id) => state.project.buckets.find((b) => b.id === id)).filter(Boolean);
   try {
+    assertRectangularBuckets(buckets);
     await withProgress("Rendering…", async () => {
       const exports = [];
-      for (const id of ids) {
-        const b = state.project.buckets.find((x) => x.id === id);
-        if (b) exports.push(...(await renderBucketAll(b)));
-      }
+      for (const b of buckets) exports.push(...(await renderBucketAll(b)));
       if (exports.length === 1) {
         triggerDownload(new Blob([exports[0].bytes], { type: "model/stl" }), exports[0].name);
       } else {
@@ -866,6 +867,7 @@ document.getElementById("exportBaseplate").addEventListener("click", async () =>
 
 document.getElementById("exportBundle").addEventListener("click", async () => {
   try {
+    assertRectangularBuckets(state.project.buckets);
     await withProgress("Rendering bundle…", async () => {
       const zip = new JSZip();
       zip.file("project.json", JSON.stringify(state.project, null, 2));
