@@ -1,5 +1,24 @@
 // JS port of backend/validate.py — bounds, collision, and printer-bed checks.
 
+import { isCellsRectangular } from "./models.js";
+
+function nonRectangularBucketIssue(bucket) {
+  if (isCellsRectangular(bucket)) return null;
+  const name = bucket.name || bucket.id || "Bucket";
+  return {
+    severity: "error", bucket_id: bucket.id, code: "NON_RECTANGULAR_BUCKET",
+    message: name + " has a non-rectangular base. Preview and STL export need a filled rectangle. " +
+      "Fill the missing cells or make separate rectangular buckets.",
+  };
+}
+
+export function assertRectangularBuckets(buckets) {
+  for (const bucket of buckets) {
+    const issue = nonRectangularBucketIssue(bucket);
+    if (issue) throw new Error(issue.message);
+  }
+}
+
 function bodyRect(b) {
   return [b.body_mm.x, b.body_mm.y, b.body_mm.x + b.body_mm.w, b.body_mm.y + b.body_mm.d];
 }
@@ -23,6 +42,8 @@ export function validateProject(project) {
 
   for (let i = 0; i < project.buckets.length; i++) {
     const b = project.buckets[i];
+    const layout = nonRectangularBucketIssue(b);
+    if (layout) issues.push(layout);
     const body = bodyRect(b);
     const base = baseRectMm(b, cell);
 

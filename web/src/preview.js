@@ -34,7 +34,8 @@ function ensureOverlay() {
   return el;
 }
 
-function ensureViewer(container) {
+function ensureViewer(overlay) {
+  const container = overlay.querySelector(".preview-canvas");
   if (viewer && viewer.container === container) return viewer;
 
   const w = container.clientWidth || 800;
@@ -86,7 +87,8 @@ function ensureViewer(container) {
   function animate() {
     raf = requestAnimationFrame(animate);
     controls.update();
-    renderer.render(scene, camera);
+    // Let orbit damping settle as before; a closed overlay cannot show frames.
+    if (overlay.classList.contains("open")) renderer.render(scene, camera);
   }
   animate();
 
@@ -193,8 +195,7 @@ export async function openPreviewScene(items, label) {
   const kernel = await getPreviewKernel();
   const overlay = ensureOverlay();
   overlay.classList.add("open");
-  const canvas = overlay.querySelector(".preview-canvas");
-  const v = ensureViewer(canvas);
+  const v = ensureViewer(overlay);
   if (!await v.setMeshes(items, kernel)) return;
 
   const meta = overlay.querySelector(".preview-meta");
@@ -208,8 +209,7 @@ export async function openPreview(stlBytes, label) {
   const kernel = await getPreviewKernel();
   const overlay = ensureOverlay();
   overlay.classList.add("open");
-  const canvas = overlay.querySelector(".preview-canvas");
-  const v = ensureViewer(canvas);
+  const v = ensureViewer(overlay);
   if (!await v.setMeshes([{ bytes: stlBytes, label, x: 0, y: 0, z: 0 }], kernel)) return;
 
   const meta = overlay.querySelector(".preview-meta");
