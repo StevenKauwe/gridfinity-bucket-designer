@@ -42,9 +42,12 @@ resolve correctly; opening `index.html` via `file://` won't work.)
 
 ## Tests
 
+The test tooling needs a supported Node release (Node 22.12 or newer on the
+Node 22 line, or Node 24+ LTS). The deployed static site does not need Node.
+
 ```bash
 cd web
-npm install
+npm ci
 npm test          # unit tests for validation, splitting, CAD, and preview
 npm run e2e:install
 npm run test:e2e  # browser-based WASM render parity tests (Playwright)

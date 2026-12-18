@@ -1,5 +1,5 @@
 #!/bin/sh
-# Pinned rebuild: rustup toolchain install 1.99.1 --target wasm32-unknown-unknown
+# Pinned rebuild: rustup toolchain install 1.100.1 --target wasm32-unknown-unknown
 set -eu
 cd "$(dirname "$0")"
 rustc --edition=2024 --crate-name preview_mesh --crate-type cdylib --target wasm32-unknown-unknown \

@@ -9,7 +9,7 @@ permissions:
   contents: read
 jobs:
   check:
-    # The lockfile's Playwright browser supports Noble, not Ubuntu 26.04.
+    # Keep the browser check on an explicit runner image, independent of ubuntu-latest.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:

@@ -4,16 +4,16 @@ version = "0.1.0"
 description = "Add your description here"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi>=0.136.1",
+    "fastapi>=0.165.2",
     "numpy-stl>=3.2.0",
-    "pydantic>=2.13.3",
-    "uvicorn[standard]>=0.46.0",
+    "pydantic>=2.14.4",
+    "uvicorn[standard]>=0.55.0",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.28.1",
-    "pytest>=9.0.3",
+    "httpx>=0.29.0",
+    "pytest>=9.2.0",
     "trimesh>=4.12.1",
 ]
 
