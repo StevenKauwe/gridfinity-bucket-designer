@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import { defaultBucket, defaultProject } from "../../src/models.js";
@@ -175,4 +176,109 @@ test("an erased corner stays editable but cannot become a misleading STL", async
   }, saved);
   expect(direct).toContain("Preview and STL export need a filled rectangle.");
   expect(cadRequests).toEqual([]);
+});
+
+test("duplicate IDs cannot replace the open project or lose a bucket in exports", async ({ context, page }) => {
+  const project = defaultProject();
+  project.drawer = { width_mm: 82, depth_mm: 41, height_mm: 80 };
+  project.grid.cell_mm = 41;
+  const bucket = (id, name, x, height_mm) => ({
+    ...defaultBucket(id, { x, y: 0, w: 1, d: 1 }, { x: x * 41, y: 0, w: 41, d: 41 }),
+    name, height_mm, include_lip: false,
+  });
+  const short = bucket("short-bin", "Short bin", 0, 21);
+  const tall = bucket("tall-bin", "Tall bin", 1, 35);
+  const good = { ...project, buckets: [short, tall] };
+  const bad = { ...project, buckets: [short, { ...tall, id: short.id }] };
+  const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+
+  async function load(tab, input) {
+    await tab.locator("#jsonFile").setInputFiles({
+      name: "project.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(input)),
+    });
+  }
+  async function download(tab, id) {
+    const pending = tab.waitForEvent("download", { timeout: 120_000 });
+    await tab.locator(id).click();
+    return await (await pending).path();
+  }
+  async function reference(input) {
+    const tab = await context.newPage();
+    try {
+      await tab.goto("/", { timeout: 100_000 });
+      await load(tab, { ...project, buckets: [input] });
+      await expect(tab.locator(`.bucket-cell[data-id="${input.id}"]`)).toHaveCount(1);
+      const bytes = await readFile(await download(tab, "#exportStl"));
+      expect(bytes.length).toBe(84 + 50 * bytes.readUInt32LE(80));
+      let top = -Infinity;
+      for (let at = 84; at < bytes.length; at += 50) {
+        for (const offset of [20, 32, 44]) top = Math.max(top, bytes.readFloatLE(at + offset));
+      }
+      expect(top).toBe(input.height_mm);
+      return sha(bytes);
+    } finally {
+      await tab.close();
+    }
+  }
+  // Get two real CAD exports in independent worker lifetimes. Their actual
+  // browser cache entries keep this test independent of WASM worker reuse.
+  const [shortHash, tallHash] = await Promise.all([reference(short), reference(tall)]);
+  expect(shortHash).not.toBe(tallHash);
+  await page.goto("/", { timeout: 100_000 });
+  await load(page, good);
+  await expect(page.locator('.bucket-cell[data-id="tall-bin"]')).toHaveCount(1);
+
+  // Clicking a move handle takes a snapshot, so select first. Then check
+  // the redo precondition before testing that the rejected import keeps it.
+  await page.locator(".move-handle circle").nth(1).click();
+  await expect(page.locator("#propName")).toHaveValue("Tall bin");
+  await page.locator("#drawerH").fill("94");
+  await page.locator("#drawerH").press("Tab");
+  await page.locator("#undoBtn").click();
+  await expect(page.locator("#drawerH")).toHaveValue("80");
+  await page.locator("#redoBtn").click();
+  await expect(page.locator("#drawerH")).toHaveValue("94");
+  await page.locator("#undoBtn").click();
+  await expect(page.locator("#drawerH")).toHaveValue("80");
+  const seen = [];
+  const dialogHandler = async (dialog) => {
+    seen.push(dialog.message());
+    await dialog.dismiss();
+  };
+  page.on("dialog", dialogHandler);
+  await load(page, bad);
+  await expect.poll(() => seen, { timeout: 10_000 }).toEqual([
+    'Could not load project: Duplicate bucket ID "short-bin". Give each bucket a unique ID.',
+  ]);
+  page.off("dialog", dialogHandler);
+  await expect(page.locator("#propName")).toHaveValue("Tall bin");
+  const saved = JSON.parse(await readFile(await download(page, "#exportJson"), "utf8"));
+  expect(saved).toEqual(good);
+  await page.locator("#redoBtn").click();
+  await expect(page.locator("#drawerH")).toHaveValue("94");
+  const redone = JSON.parse(await readFile(await download(page, "#exportJson"), "utf8"));
+  expect(redone).toEqual({ ...good, drawer: { ...good.drawer, height_mm: 94 } });
+
+  // A corrected file preserves both downloadable geometries and project IDs.
+  await load(page, good);
+  await expect(page.locator("#drawerH")).toHaveValue("80");
+  const zipInventory = (file) => JSON.parse(execFileSync("python3", ["-c", `
+import hashlib, json, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    items = {}
+    for item in archive.infolist():
+        if item.is_dir():
+            continue
+        data = archive.read(item)
+        items[item.filename] = json.loads(data) if item.filename == "project.json" else hashlib.sha256(data).hexdigest()
+print(json.dumps(items))
+`, file], { encoding: "utf8" }));
+  expect(zipInventory(await download(page, "#exportStl"))).toEqual({
+    "short-bin.stl": shortHash, "tall-bin.stl": tallHash,
+  });
+  expect(zipInventory(await download(page, "#exportBundle"))).toEqual({
+    "project.json": good,
+    "stl/short-bin/short-bin.stl": shortHash,
+    "stl/tall-bin/tall-bin.stl": tallHash,
+  });
 });

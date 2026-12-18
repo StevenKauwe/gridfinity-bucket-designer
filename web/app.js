@@ -2,7 +2,9 @@
 import {
   defaultProject as _defaultProject,
   defaultBucket,
+  cloneProject,
   hydrateBucketCells,
+  parseImportedProject,
   bucketCellSet,
   cellKey,
   recomputeBoundsFromCells,
@@ -479,6 +481,7 @@ window.addEventListener("mouseup", () => {
     selectBucket(id);
   }
   if (dragState.draftEl) dragState.draftEl.remove();
+  if (dragState.kind === "move-bucket") syncPropsPanel();
   dragState = null;
   render();
 });
@@ -597,8 +600,8 @@ bindCheckbox("propOnlyCornersHoles", (b, v) => (b.only_corners_holes = v));
 bindPropInput("propScoop", (b, v) => (b.scoop = Math.max(0, Math.min(1, +v))));
 bindPropInput("propStyleTab", (b, v) => (b.style_tab = +v));
 
-// Base bbox edits move/resize the polyomino: x/y translate, w/d resize the
-// rectangle and replace cells_xy with a filled rectangle of the new size.
+// Base x/y translates the fitted body. A base width/depth change rebuilds a
+// filled rectangle of the requested size.
 function bindBaseBbox(id, fn) {
   document.getElementById(id).addEventListener("change", (e) => {
     const b = state.project.buckets.find((x) => x.id === state.selectedId);
@@ -606,6 +609,7 @@ function bindBaseBbox(id, fn) {
     snapshot();
     const cell = state.project.grid.cell_mm;
     fn(b, +e.target.value, cell);
+    syncPropsPanel();
     render();
   });
 }
@@ -761,14 +765,14 @@ document.getElementById("exportJson").addEventListener("click", () => {
   triggerDownload(blob, "gridfinity-project.json");
 });
 
-async function renderBucketAll(bucket) {
+async function renderBucketAll(bucket, project) {
   let parts = [bucket];
   if (bucket.split && bucket.split.enabled && bucket.split.strategy === "naive") {
-    parts = naiveSplitBucket(bucket, state.project);
+    parts = naiveSplitBucket(bucket, project);
   }
   const out = [];
   for (const p of parts) {
-    const stl = await generateBucketStl(p, state.project);
+    const stl = await generateBucketStl(p, project);
     const filename = parts.length === 1 ? `${p.id}.stl` : `${bucket.id}/${p.id}.stl`;
     out.push({ name: filename, bytes: stl });
   }
@@ -803,15 +807,16 @@ async function withProgress(label, fn) {
 
 document.getElementById("exportStl").addEventListener("click", async () => {
   if (!state.project.buckets.length) { alert("No buckets to export."); return; }
-  const ids = state.selectedId
-    ? [state.selectedId]
-    : state.project.buckets.map((b) => b.id);
-  const buckets = ids.map((id) => state.project.buckets.find((b) => b.id === id)).filter(Boolean);
+  const selectedId = state.selectedId;
   try {
+    const project = cloneProject(state.project);
+    const buckets = selectedId
+      ? project.buckets.filter((b) => b.id === selectedId)
+      : project.buckets;
     assertRectangularBuckets(buckets);
     await withProgress("Rendering…", async () => {
       const exports = [];
-      for (const b of buckets) exports.push(...(await renderBucketAll(b)));
+      for (const b of buckets) exports.push(...(await renderBucketAll(b, project)));
       if (exports.length === 1) {
         triggerDownload(new Blob([exports[0].bytes], { type: "model/stl" }), exports[0].name);
       } else {
@@ -867,12 +872,14 @@ document.getElementById("exportBaseplate").addEventListener("click", async () =>
 
 document.getElementById("exportBundle").addEventListener("click", async () => {
   try {
-    assertRectangularBuckets(state.project.buckets);
+    // The manifest and every mesh belong to the same click-time project.
+    const project = cloneProject(state.project);
+    assertRectangularBuckets(project.buckets);
     await withProgress("Rendering bundle…", async () => {
       const zip = new JSZip();
-      zip.file("project.json", JSON.stringify(state.project, null, 2));
-      for (const b of state.project.buckets) {
-        for (const e of await renderBucketAll(b)) {
+      zip.file("project.json", JSON.stringify(project, null, 2));
+      for (const b of project.buckets) {
+        for (const e of await renderBucketAll(b, project)) {
           zip.file(`stl/${b.id}/${e.name.replace(/^[^/]+\//, "")}`, e.bytes);
         }
       }
@@ -887,16 +894,15 @@ document.getElementById("loadJson").addEventListener("click", () => {
 document.getElementById("jsonFile").addEventListener("change", async (e) => {
   const f = e.target.files[0];
   if (!f) return;
-  const text = await f.text();
   try {
+    const imported = parseImportedProject(await f.text());
     snapshot();
-    state.project = JSON.parse(text);
-    hydrateAllBuckets();
+    state.project = imported;
     syncToolbarFromProject();
     selectBucket(null);
     render();
   } catch (err) {
-    alert("Invalid JSON: " + err.message);
+    alert("Could not load project: " + err.message);
   }
 });
 
