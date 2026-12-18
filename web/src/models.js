@@ -69,6 +69,21 @@ export function cloneProject(project) {
   return JSON.parse(JSON.stringify(project));
 }
 
+// A bucket ID is both an editor selection key and an STL/archive path.
+// Validate the detached import before it can replace the current project.
+export function parseImportedProject(text) {
+  const project = JSON.parse(text);
+  const ids = new Set();
+  for (const bucket of project.buckets) {
+    if (ids.has(bucket.id)) {
+      throw new Error(`Duplicate bucket ID ${JSON.stringify(bucket.id)}. Give each bucket a unique ID.`);
+    }
+    ids.add(bucket.id);
+  }
+  for (const bucket of project.buckets) hydrateBucketCells(bucket);
+  return project;
+}
+
 // ────────── Polyomino helpers ──────────
 
 export function cellKey(x, y) { return `${x},${y}`; }
@@ -83,13 +98,15 @@ export function isCellsRectangular(b) {
   const cells = b.cells_xy || [];
   if (cells.length === 0) return true;
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const unique = new Set();
   for (const [x, y] of cells) {
+    unique.add(cellKey(x, y));
     if (x < minX) minX = x; if (y < minY) minY = y;
     if (x > maxX) maxX = x; if (y > maxY) maxY = y;
   }
   const w = maxX - minX + 1;
   const d = maxY - minY + 1;
-  return cells.length === w * d;
+  return unique.size === w * d;
 }
 
 // Hydrate an old-format bucket (no cells_xy) from its base_cells rectangle.
@@ -107,32 +124,37 @@ export function hydrateBucketCells(b) {
   return b;
 }
 
-// Recompute base_cells (bounding cell rect) and body_mm (= bbox * cell) from
-// cells_xy. Call after any change to cells_xy. Preserves overflow only when
-// preserveBody=true (used by manual body edits).
-export function recomputeBoundsFromCells(b, cellMm) {
-  const cells = b.cells_xy;
-  if (!cells || cells.length === 0) {
-    b.base_cells = { x: 0, y: 0, w: 0, d: 0 };
-    b.body_mm = { x: 0, y: 0, w: 0, d: 0 };
-    return;
-  }
+function cellBounds(cells) {
+  if (!cells?.length) return { x: 0, y: 0, w: 0, d: 0 };
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   for (const [x, y] of cells) {
     if (x < minX) minX = x; if (y < minY) minY = y;
     if (x > maxX) maxX = x; if (y > maxY) maxY = y;
   }
-  b.base_cells = { x: minX, y: minY, w: maxX - minX + 1, d: maxY - minY + 1 };
-  b.body_mm = {
-    x: minX * cellMm, y: minY * cellMm,
-    w: (maxX - minX + 1) * cellMm, d: (maxY - minY + 1) * cellMm,
-  };
+  return { x: minX, y: minY, w: maxX - minX + 1, d: maxY - minY + 1 };
+}
+
+// Painting, erasing or resizing cells deliberately rebuilds both bounds.
+// Moving and turning a bucket instead carry its existing fitted body along.
+export function recomputeBoundsFromCells(b, cellMm) {
+  const base = cellBounds(b.cells_xy);
+  b.base_cells = base;
+  b.body_mm = { x: base.x * cellMm, y: base.y * cellMm, w: base.w * cellMm, d: base.d * cellMm };
 }
 
 export function translateBucketCells(b, dxCells, dyCells, cellMm) {
   if (!dxCells && !dyCells) return;
   b.cells_xy = (b.cells_xy || []).map(([x, y]) => [x + dxCells, y + dyCells]);
-  recomputeBoundsFromCells(b, cellMm);
+  if (b.cells_xy.length === 0) {
+    recomputeBoundsFromCells(b, cellMm);
+    return;
+  }
+  b.base_cells = cellBounds(b.cells_xy);
+  b.body_mm = {
+    ...b.body_mm,
+    x: b.body_mm.x + dxCells * cellMm,
+    y: b.body_mm.y + dyCells * cellMm,
+  };
 }
 
 // Rotate 90° clockwise around the bucket's bounding-box center, in cell space.
@@ -141,6 +163,8 @@ export function rotateBucketCells90(b, cellMm, dir = 1) {
   const cells = b.cells_xy || [];
   if (cells.length === 0) return;
   const base = b.base_cells;
+  const body = b.body_mm;
+  const clockwise = dir > 0;
   const cx = base.x + base.w / 2;
   const cy = base.y + base.d / 2;
   // For (x+0.5, y+0.5) coordinates of cell centers, rotate around (cx, cy).
@@ -148,7 +172,7 @@ export function rotateBucketCells90(b, cellMm, dir = 1) {
   const rotated = cells.map(([x, y]) => {
     const px = x + 0.5 - cx;
     const py = y + 0.5 - cy;
-    const [rpx, rpy] = dir > 0 ? [-py, px] : [py, -px];
+    const [rpx, rpy] = clockwise ? [-py, px] : [py, -px];
     return [Math.floor(rpx + cx), Math.floor(rpy + cy)];
   });
   // Shift back so the new bbox keeps its previous min corner — rotation feels
@@ -160,5 +184,19 @@ export function rotateBucketCells90(b, cellMm, dir = 1) {
   const shiftX = base.x - minX;
   const shiftY = base.y - minY;
   b.cells_xy = rotated.map(([x, y]) => [x + shiftX, y + shiftY]);
-  recomputeBoundsFromCells(b, cellMm);
+  b.base_cells = cellBounds(b.cells_xy);
+
+  // Rotate the body in the old base frame, then use the same anchored corner
+  // as the rotated cells. A clockwise turn maps the old bottom to the left.
+  const left = body.x - base.x * cellMm;
+  const top = body.y - base.y * cellMm;
+  const rotatedLeft = clockwise ? base.d * cellMm - (top + body.d) : top;
+  const rotatedTop = clockwise ? left : base.w * cellMm - (left + body.w);
+  b.body_mm = {
+    ...body,
+    x: b.base_cells.x * cellMm + rotatedLeft,
+    y: b.base_cells.y * cellMm + rotatedTop,
+    w: body.d,
+    d: body.w,
+  };
 }

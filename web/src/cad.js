@@ -4,6 +4,7 @@
 // at the user's base-cell location inside that footprint.
 
 import { renderStl } from "./openscad.js";
+import { assertRectangularBuckets } from "./validate.js";
 
 const STANDARD_SCAD = "scad/standard.scad";
 const BASEPLATE_SCAD = "scad/baseplate.scad";
@@ -204,6 +205,7 @@ export function renderGeometry(bucket, project) {
 }
 
 export async function generateBucketStl(bucket, project) {
+  assertRectangularBuckets([bucket]);
   return cachedRender(STANDARD_SCAD, renderGeometry(bucket, project));
 }
 
