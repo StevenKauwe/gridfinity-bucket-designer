@@ -26,7 +26,7 @@ Edit `web/scripts/precompute.py` to extend the matrix (more heights,
 scoop variants, etc.) — the JS side keys on a SHA-256 hash that both Python
 and JavaScript compute identically. Concurrent requests for the same mesh
 share all lookup and CAD work. Clearing the cache does not cancel a pending
-preview or export, but its result cannot repopulate the cleared cache.
+preview or export, but its result cannot repopulate the cleared cache. Distinct cold renders run one at\na time in disposable OpenSCAD workers. The page reuses downloaded source\nfiles and the compiled WASM, but never reuses an OpenSCAD runtime or heap.
 
 ## Run locally
 
