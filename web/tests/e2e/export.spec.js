@@ -19,19 +19,23 @@ async function readArchive(page, path, modelEntry, stlEntries) {
       if (!triangles || bytes.length !== 84 + 50 * triangles) {
         throw new Error("Expected a nonempty binary STL in " + entry);
       }
-      let z0 = Infinity, z1 = -Infinity;
+      const min = [Infinity, Infinity, Infinity];
+      const max = [-Infinity, -Infinity, -Infinity];
       for (let i = 0; i < triangles; i++) {
         for (let v = 0; v < 3; v++) {
-          const z = view.getFloat32(84 + i * 50 + 20 + v * 12, true);
-          z0 = Math.min(z0, z);
-          z1 = Math.max(z1, z);
+          for (let axis = 0; axis < 3; axis++) {
+            const coordinate = view.getFloat32(84 + i * 50 + 12 + v * 12 + axis * 4, true);
+            min[axis] = Math.min(min[axis], coordinate);
+            max[axis] = Math.max(max[axis], coordinate);
+          }
         }
       }
       const digest = await crypto.subtle.digest("SHA-256", bytes);
       const sha256 = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
-      meshes.push({ zMin: z0, zMax: z1, triangles, sha256 });
+      meshes.push({ zMin: min[2], zMax: max[2], bounds: [min, max], triangles, sha256 });
     }
-    return { project, meshes, files: Object.values(archive.files).filter((f) => !f.dir).map((f) => f.name).sort() };
+    const fileOrder = Object.values(archive.files).filter((f) => !f.dir).map((f) => f.name);
+    return { project, meshes, files: [...fileOrder].sort(), fileOrder };
   }, { zip, modelEntry, stlEntries });
 }
 
@@ -146,4 +150,38 @@ test("a ZIP export uses one project snapshot even if a later bucket is edited", 
     { projectHeights: [42, 63], cells: [[[0, 0]], [[2, 0]]], stlZBounds: [[0, 42], [0, 63]] },
   ]);
   expect(first.meshes[0]).toEqual(second.meshes[0]);
+});
+
+test("exports the 330 by 490 mm baseplate as four ordered, bed-fitting STLs", async ({ page }) => {
+  const project = defaultProject();
+  project.drawer.width_mm = 330;
+  project.drawer.depth_mm = 490;
+  const alerts = [];
+  page.on("dialog", async (dialog) => {
+    alerts.push(dialog.message());
+    await dialog.dismiss();
+  });
+
+  await page.goto("/");
+  await page.locator("#jsonFile").setInputFiles({
+    name: "split-baseplate.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await expect(page.locator("#drawerW")).toHaveValue("330");
+  await expect(page.locator("#drawerD")).toHaveValue("490");
+
+  const download = page.waitForEvent("download", { timeout: 120_000 });
+  await page.locator("#exportBaseplate").click();
+  const file = await download;
+  expect(file.suggestedFilename()).toBe("baseplate.zip");
+
+  // The whole-cell coverage is 7 × 11. Exact order and bounds are checked
+  // on the real downloaded members, not a mocked CAD worker.
+  const tiles = [[4, 6], [4, 5], [3, 6], [3, 5]];
+  const entries = tiles.map(([w, d]) => `baseplate-${w}x${d}-copy-001.stl`);
+  const archive = await readArchive(page, await file.path(), null, entries);
+  expect(archive.fileOrder).toEqual(entries);
+  expect(archive.meshes.map((m) => m.bounds)).toEqual(
+    tiles.map(([w, d]) => [[0, 0, 0], [w * 42, d * 42, 5]]),
+  );
+  expect(alerts).toEqual([]);
 });
