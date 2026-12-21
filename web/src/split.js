@@ -91,38 +91,15 @@ export function naiveSplitBucket(bucket, project) {
 export function balancedBaseplateAxisCells(totalCells, bedSize, cell) {
   const maxCells = Math.max(1, Math.floor(bedSize / cell));
   const spanCount = Math.ceil(totalCells / maxCells);
-  const spans = [];
+  if (spanCount === 0 && totalCells === 0) return [];
+  if (!Number.isSafeInteger(totalCells) || !(spanCount > 0)) return undefined;
 
-  function build(prefix, remaining) {
-    const slotsLeft = spanCount - prefix.length;
-    if (slotsLeft === 0) {
-      if (remaining === 0) spans.push([...prefix]);
-      return;
-    }
-    const minValue = Math.max(1, remaining - maxCells * (slotsLeft - 1));
-    const maxValue = Math.min(maxCells, remaining - (slotsLeft - 1));
-    for (let value = maxValue; value >= minValue; value--) {
-      prefix.push(value);
-      build(prefix, remaining - value);
-      prefix.pop();
-    }
-  }
-
-  build([], totalCells);
-  spans.sort((a, b) => {
-    const uniqueA = new Set(a).size;
-    const uniqueB = new Set(b).size;
-    if (uniqueA !== uniqueB) return uniqueA - uniqueB;
-    const minA = Math.min(...a);
-    const minB = Math.min(...b);
-    if (minA !== minB) return minB - minA;
-    const spreadA = Math.max(...a) - minA;
-    const spreadB = Math.max(...b) - minB;
-    if (spreadA !== spreadB) return spreadA - spreadB;
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
-      if (a[i] !== b[i]) return b[i] - a[i];
-    }
-    return a.length - b.length;
-  });
-  return spans[0];
+  // The minimum number of spans is fixed. With that many spans, equal
+  // lengths win if possible; otherwise two distinct lengths are necessary.
+  // Floor/ceil of the average fit the bed, maximize the shortest length,
+  // and have the smallest possible spread. Put longer spans first to keep
+  // the original lexicographic tie-break. Only the winning plan is allocated.
+  const short = Math.floor(totalCells / spanCount);
+  const longCount = totalCells % spanCount;
+  return new Array(spanCount).fill(short).fill(short + 1, 0, longCount);
 }
