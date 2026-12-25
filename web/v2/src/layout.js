@@ -1,7 +1,7 @@
 // Drawer layout rules. Pure functions over the project, no DOM.
 import { bucketCellSet, cellKey, isCellsRectangular, rotateBucketCells90, translateBucketCells } from "../../src/models.js";
 import { balancedBaseplateAxisCells, splitAxisOnBaseCells } from "../../src/split.js";
-import { cellBounds, fittedBody, newBin } from "./bins.js";
+import { BIN_GAP, cellBounds, fittedBody, newBin } from "./bins.js";
 import { MIN_HEIGHT, cellGroups } from "./geometry.js";
 
 export const UNIT = 7;
@@ -40,22 +40,31 @@ export function isReaching(project, bin) {
   return m.x + m.w > (b.x + b.w) * cell + EPS || m.y + m.d > (b.y + b.d) * cell + EPS;
 }
 
-/** Rebuild the body around the bin's cells, with or without the leftover strip. */
-export function refit(project, bin, reach = isReaching(project, bin)) {
+function standardBody(project, bin, gap = BIN_GAP, reach = bin.reach !== false) {
+  const body = fittedBody(bin.base_cells, project.grid, gap);
+  const spare = reach ? reachable(project, bin) : { x: 0, y: 0 };
+  return { ...body, w: body.w + spare.x, d: body.d + spare.y };
+}
+
+const sameBody = (a, b) => ["x", "y", "w", "d"].every((k) => Math.abs(a[k] - b[k]) < 1e-6);
+
+/** Has nobody typed a size of their own for this bin? */
+export const isStandard = (project, bin) => sameBody(bin.body_mm, standardBody(project, bin));
+
+/**
+ * Rebuild the body around the bin's cells. At a drawer edge with leftover
+ * space it takes that space too, unless `reach` was switched off.
+ */
+export function refit(project, bin) {
   bin.base_cells = cellBounds(bin.cells_xy);
-  bin.body_mm = fittedBody(bin.base_cells, project.grid);
-  if (reach) {
-    const spare = reachable(project, bin);
-    bin.body_mm.w += spare.x;
-    bin.body_mm.d += spare.y;
-  }
+  bin.body_mm = standardBody(project, bin);
 }
 
 export function moveBin(project, bin, dx, dy) {
-  const reaching = isReaching(project, bin);
+  const standard = isStandard(project, bin), reaching = isReaching(project, bin);
   translateBucketCells(bin, dx, dy, project.grid.cell_mm);
   const spare = reachable(project, bin);
-  if (reaching && !(spare.x || spare.y)) refit(project, bin, false);
+  if (standard || (reaching && !(spare.x || spare.y))) refit(project, bin);
 }
 
 const shift = (cells, dx, dy) => cells.map(([x, y]) => [x + dx, y + dy]);
@@ -74,12 +83,12 @@ export function nearestSpot(project, cells, exceptId) {
 
 export function turnBin(project, bin) {
   const next = structuredClone(bin);
-  const reaching = isReaching(project, bin);
+  const rebuild = isStandard(project, bin) || isReaching(project, bin);
   rotateBucketCells90(next, project.grid.cell_mm, 1);
-  if (reaching) refit(project, next, false);
   const spot = nearestSpot(project, next.cells_xy, bin.id);
   if (!spot) return false;
   translateBucketCells(next, ...spot, project.grid.cell_mm);
+  if (rebuild) refit(project, next);
   Object.assign(bin, next);
   return true;
 }
@@ -89,9 +98,8 @@ export function resizeBin(project, bin, w, d) {
   for (const [ox, oy] of [[0, 0], [bin.base_cells.w - w, 0], [0, bin.base_cells.d - d]]) {
     const cells = rectCells(x + Math.min(0, ox), y + Math.min(0, oy), w, d);
     if (w > 0 && d > 0 && cellsFree(project, cells, bin.id)) {
-      const reach = isReaching(project, bin);
       bin.cells_xy = cells;
-      refit(project, bin, reach);
+      refit(project, bin);
       return true;
     }
   }
@@ -122,9 +130,10 @@ export function addBin(project, cells, settings) {
   const bin = newBin(freeId(project), cells, project);
   bin.name = freeName(project, settings?.name.replace(/ \d+$/, "") || "Bin");
   if (settings) {
-    for (const k of ["height_mm", "include_lip", "magnet_holes", "screw_holes", "only_corners_holes", "scoop", "wall_thickness_mm", "floor_thickness_mm", "corner_radius_mm"]) bin[k] = settings[k];
+    for (const k of ["height_mm", "include_lip", "magnet_holes", "screw_holes", "only_corners_holes", "scoop", "reach", "wall_thickness_mm", "floor_thickness_mm", "corner_radius_mm"]) bin[k] = settings[k];
     bin.split = structuredClone(settings.split);
   }
+  refit(project, bin);
   project.buckets.push(bin);
   return bin;
 }
@@ -138,15 +147,14 @@ export function copyBin(project, bin) {
 export function eraseCell(project, x, y) {
   const bin = binAt(project, x, y);
   if (!bin) return false;
-  const reach = isReaching(project, bin);
   const [first, ...rest] = cellGroups(bin.cells_xy.filter((c) => c[0] !== x || c[1] !== y));
   if (!first) {
     project.buckets = project.buckets.filter((b) => b !== bin);
     return true;
   }
   bin.cells_xy = first;
-  refit(project, bin, reach);
-  for (const cells of rest) refit(project, addBin(project, cells, bin), reach);
+  refit(project, bin);
+  for (const cells of rest) addBin(project, cells, bin);
   return true;
 }
 
@@ -154,9 +162,8 @@ export function eraseCell(project, x, y) {
 export function growBin(project, bin, x, y) {
   const near = bin.cells_xy.some((c) => Math.abs(c[0] - x) + Math.abs(c[1] - y) === 1);
   if (!near || !cellsFree(project, [[x, y]])) return false;
-  const reach = isReaching(project, bin);
   bin.cells_xy.push([x, y]);
-  refit(project, bin, reach);
+  refit(project, bin);
   return true;
 }
 
@@ -225,18 +232,26 @@ export function describeShape(bin) {
   return isCellsRectangular(bin) ? `${w} × ${d}` : `${bin.cells_xy.length} cells`;
 }
 
-/** The first site drew bins exactly as wide as their cells, so neighbours would jam. */
-export function addClearance(project) {
-  const cell = project.grid.cell_mm;
-  let count = 0;
+/**
+ * An opened file keeps every bin the size it was saved. Bins that stop short of
+ * the drawer edge count as switched off, so later edits don't widen them.
+ */
+export function keepSizes(project) {
   for (const b of project.buckets) {
-    const { base_cells: c, body_mm: m } = b;
-    if (m.x === c.x * cell && m.y === c.y * cell && m.w === c.w * cell && m.d === c.d * cell) {
-      refit(project, b, false);
-      count++;
-    }
+    const spare = reachable(project, b);
+    if (b.reach === undefined && (spare.x || spare.y) && !isReaching(project, b)) b.reach = false;
   }
-  return count;
+  project.bin_gap_mm = BIN_GAP;
+}
+
+/** This browser's own drawer from v2's first hour, when bins had a 0.25 mm gap. */
+export function updateFirstGap(project) {
+  if (project.bin_gap_mm !== undefined) return;
+  for (const b of project.buckets) {
+    const old = [false, true].some((reach) => sameBody(b.body_mm, standardBody(project, b, 0.25, reach)));
+    if (old) refit(project, b);
+  }
+  project.bin_gap_mm = BIN_GAP;
 }
 
 export function exampleProject(empty) {

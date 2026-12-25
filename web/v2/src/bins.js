@@ -7,9 +7,10 @@ export function cellBounds(cells) {
   return { x, y, w: Math.max(...xs) - x + 1, d: Math.max(...ys) - y + 1 };
 }
 
-/** Body that leaves the grid's clearance on every side, so neighbours never bind. */
-export function fittedBody(base, grid) {
-  const { cell_mm: cell, clearance_mm: gap = 0.25 } = grid;
+/** Gap on each side of a new bin, in mm. A 1 by 1 bin is 41.8 mm wide. */
+export const BIN_GAP = 0.1;
+
+export function fittedBody(base, { cell_mm: cell }, gap = BIN_GAP) {
   return { x: base.x * cell + gap, y: base.y * cell + gap, w: base.w * cell - 2 * gap, d: base.d * cell - 2 * gap };
 }
 

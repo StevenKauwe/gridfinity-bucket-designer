@@ -1,11 +1,12 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "../src/models.js";
+import { BIN_GAP } from "./src/bins.js";
 import { MIN_HEIGHT } from "./src/geometry.js";
 import { baseplateStl, binStls, previewBin, previewPlate } from "./src/engine.js";
 import { FRAME, esc, miniShape, planSvg, roundPath } from "./src/plan.js";
 import {
-  MAX_HEIGHT, UNIT, addBin, addClearance, binAt, cellsFree, copyBin, describeShape, eraseCell, exampleProject,
-  findProblems, gridSize, growBin, isReaching, moveBin, plateSpans, reachable, rectCells, refit, resizeBin,
-  stepHeight, tooBigForBed, turnBin,
+  MAX_HEIGHT, UNIT, addBin, binAt, cellsFree, copyBin, describeShape, eraseCell, exampleProject,
+  findProblems, gridSize, growBin, isReaching, isStandard, keepSizes, moveBin, plateSpans, reachable, rectCells, refit, resizeBin,
+  stepHeight, tooBigForBed, turnBin, updateFirstGap,
 } from "./src/layout.js";
 
 const $ = (id) => document.getElementById(id);
@@ -15,12 +16,16 @@ const desk = matchMedia("(min-width: 1000px)");
 
 const state = { project: load(), selected: null, tool: "draw", view: "plan", scope: "drawer", undo: [], redo: [], zoom: null };
 
-function blank() { return { ...defaultProject(), name: "My drawer" }; }
+function blank() { return { ...defaultProject(), name: "My drawer", bin_gap_mm: BIN_GAP }; }
 
 function load() {
   try {
     const saved = localStorage.getItem(STORE);
-    if (saved) return checked(parseImportedProject(saved));
+    if (saved) {
+      const p = checked(parseImportedProject(saved));
+      updateFirstGap(p);
+      return p;
+    }
   } catch (error) { console.warn("Saved drawer could not be opened", error); }
   return blank();
 }
@@ -556,8 +561,8 @@ $("file").addEventListener("change", async (e) => {
   if (!f) return;
   try {
     const project = checked(parseImportedProject(await f.text()));
-    const count = addClearance(project);
-    replaceProject(project, count ? `Opened. ${count} ${count === 1 ? "bin" : "bins"} now ${count === 1 ? "has" : "have"} clearance so they won't jam.` : "Project opened.");
+    keepSizes(project);
+    replaceProject(project, "Project opened. Bins keep their saved sizes.");
   } catch (error) {
     toast(error instanceof SyntaxError || error instanceof TypeError ? "This file isn't a drawer project." : error.message);
   }
@@ -589,7 +594,7 @@ const actions = {
   screw: () => edit(() => { bin().screw_holes = !bin().screw_holes; }),
   corners: () => edit(() => { bin().only_corners_holes = !bin().only_corners_holes; }),
   scoop: () => edit(() => { bin().scoop = bin().scoop > 0 ? 0 : 1; }),
-  reach: () => edit((p) => refit(p, bin(), !isReaching(p, bin()))),
+  reach: () => edit((p) => { bin().reach = !isReaching(p, bin()); refit(p, bin()); }),
   split: () => edit(() => { const on = !(bin().split?.enabled && bin().split.strategy === "naive"); bin().split = { ...bin().split, enabled: on, strategy: on ? "naive" : "auto", parts: [] }; }),
   stl: saveBin,
   open: () => $("file").click(),
@@ -650,10 +655,10 @@ document.addEventListener("change", (e) => {
           bin().body_mm[k] = k === "w" || k === "d" ? Math.max(15, v) : v;
         } else {
           const [group, key] = field.split(".");
+          const follow = p.buckets.filter((b) => group === "grid" || isStandard(p, b) || isReaching(p, b));
           p[group][key] = v;
-          if (group === "grid") p.buckets.forEach((b) => refit(p, b, false));
           if (group !== "printer") {
-            p.buckets.forEach((b) => { if (isReaching(p, b)) refit(p, b, true); });
+            follow.forEach((b) => refit(p, b));
             state.zoom = null;
           }
         }

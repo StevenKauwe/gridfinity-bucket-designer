@@ -33,7 +33,7 @@ function readStl(bytes) {
 }
 
 describe("matches the OpenSCAD library", () => {
-  it.each(["plain", "screw", "scoop", "over", "low"])("%s", (name) => {
+  it.each(["default", "plain", "screw", "scoop", "over", "low"])("%s", (name) => {
     const at = new URL(`../fixtures/openscad/${name}`, import.meta.url);
     const reference = readStl(gunzipSync(readFileSync(`${at.pathname}.stl.gz`)));
     const b = JSON.parse(readFileSync(`${at.pathname}.json`));
@@ -90,7 +90,7 @@ describe("any joined shape", () => {
     const b = bin(rect(10, 9, 1, 1));
     b.body_mm = { ...b.body_mm, w: 79, d: 60 };
     const { min, max } = buildBin(wasm, b, 42)[0].boundingBox();
-    expect([min[0], max[0], -max[1], -min[1]].map((v) => +v.toFixed(2))).toEqual([420.25, 499.25, 378.25, 438.25]);
+    expect([min[0], max[0], -max[1], -min[1]].map((v) => +v.toFixed(2))).toEqual([420.1, 499.1, 378.1, 438.1]);
   });
 
   it("makes separate parts from cells that touch only at a corner", () => {
@@ -107,7 +107,7 @@ describe("any joined shape", () => {
     expect(overlap(solid.translate([0.6, 0, 0.26]), plate)).toBeGreaterThan(1);
     expect(overlap(solid, solid.translate([0, 0, b.height_mm - LIP_H]))).toBeLessThan(0.01);
     const [notch] = buildBin(wasm, bin(rect(2, 4, 2, 2)), 42);
-    expect(solid.minGap(notch, 2)).toBeCloseTo(0.5, 2);
+    expect(solid.minGap(notch, 2)).toBeCloseTo(0.2, 2);
   });
 });
 
@@ -127,7 +127,7 @@ describe("splitting for the print bed", () => {
 });
 
 it("new bins leave clearance on every side", () => {
-  expect(fittedBody({ x: 1, y: 0, w: 2, d: 1 }, project.grid)).toEqual({ x: 42.25, y: 0.25, w: 83.5, d: 41.5 });
+  expect(fittedBody({ x: 1, y: 0, w: 2, d: 1 }, project.grid)).toEqual({ x: 42.1, y: 0.1, w: 83.8, d: 41.8 });
 });
 
 it("frees what each job builds", async () => {

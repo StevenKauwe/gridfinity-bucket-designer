@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { defaultBucket, defaultProject } from "../../src/models.js";
 import {
-  addBin, addClearance, copyBin, eraseCell, exampleProject, findProblems, growBin, isReaching, moveBin, plateSpans,
-  reachable, rectCells, refit, resizeBin, stepHeight, turnBin,
+  addBin, copyBin, eraseCell, exampleProject, findProblems, growBin, isReaching, keepSizes, moveBin, plateSpans,
+  reachable, rectCells, refit, resizeBin, stepHeight, turnBin, updateFirstGap,
 } from "../../v2/src/layout.js";
 
 const drawer = () => defaultProject(); // 11 by 10 cells with 38 mm spare on the right
@@ -25,16 +25,27 @@ describe("drawer layout", () => {
     expect(findProblems(p)).toMatchObject([{ stop: true, text: "Bin 1 overlaps Bin 2." }]);
   });
 
-  it("reaching the edge uses the gap, and moving away gives it back", () => {
+  it("new bins are 0.1 mm smaller on each side", () => {
+    const p = drawer(), b = addBin(p, rectCells(1, 1, 1, 1));
+    for (const [k, v] of Object.entries({ x: 42.1, y: 42.1, w: 41.8, d: 41.8 })) expect(b.body_mm[k]).toBeCloseTo(v, 6);
+  });
+
+  it("bins reach the drawer edge by default, and moving away gives it back", () => {
     const p = drawer(), b = addBin(p, rectCells(9, 0, 2, 2));
     expect(reachable(p, b)).toEqual({ x: 38, y: 0 });
-    refit(p, b, true);
-    expect(b.body_mm.x + b.body_mm.w).toBe(499.75);
+    expect(b.body_mm.x + b.body_mm.w).toBeCloseTo(499.9, 6);
     expect(findProblems(p)).toEqual([]);
     moveBin(p, b, 0, 3);
     expect(isReaching(p, b)).toBe(true);
     moveBin(p, b, -1, 0);
-    expect(b.body_mm.w).toBe(83.5);
+    expect(b.body_mm.w).toBeCloseTo(83.8, 6);
+    moveBin(p, b, 1, 0);
+    expect(isReaching(p, b)).toBe(true);
+    b.reach = false;
+    refit(p, b);
+    moveBin(p, b, 0, 1);
+    resizeBin(p, b, 2, 3);
+    expect(isReaching(p, b)).toBe(false);
   });
 
   it("erasing the middle leaves two bins with the same settings", () => {
@@ -73,11 +84,25 @@ describe("drawer layout", () => {
     expect(copyBin(full, all)).toBeNull();
   });
 
-  it("gives bins from the first site clearance but keeps custom sizes", () => {
+  it("an opened file keeps every size, and later moves don't change it", () => {
     const p = drawer();
-    p.buckets = [defaultBucket("a", { x: 0, y: 0, w: 1, d: 1 }, { x: 0, y: 0, w: 42, d: 42 }), defaultBucket("b", { x: 2, y: 0, w: 1, d: 1 }, { x: 84, y: 0, w: 50, d: 42 })];
-    expect(addClearance(p)).toBe(1);
-    expect(p.buckets.map((b) => b.body_mm.w)).toEqual([41.5, 50]);
+    p.buckets = [[0, 0, 42], [2, 84, 50], [10, 420, 42], [9, 378.25, 41.5]].map(([x, at, w], i) =>
+      defaultBucket(`b${i}`, { x, y: i, w: 1, d: 1 }, { x: at, y: i * 42, w, d: 42 }));
+    keepSizes(p);
+    expect(p.buckets.map((b) => b.body_mm.w)).toEqual([42, 50, 42, 41.5]);
+    moveBin(p, p.buckets[0], 1, 5);
+    expect(p.buckets[0].body_mm).toEqual({ x: 42, y: 210, w: 42, d: 42 });
+    expect(p.buckets[2].reach).toBe(false);
+  });
+
+  it("this browser's drawer from the first version of v2 gets the new gap once", () => {
+    const p = drawer(), at = (id, x, w, extra = 0) => defaultBucket(id, { x, y: 0, w, d: 1 }, { x: x * 42 + 0.25, y: 0.25, w: w * 42 - 0.5 + extra, d: 41.5 });
+    p.buckets = [at("a", 0, 2), at("b", 10, 1), at("c", 4, 1, 5)];
+    updateFirstGap(p);
+    expect(p.buckets.map((b) => +b.body_mm.w.toFixed(6))).toEqual([83.8, 79.8, 46.5]);
+    p.buckets[0].body_mm.w = 83.5;
+    updateFirstGap(p);
+    expect(p.buckets[0].body_mm.w).toBe(83.5);
   });
 
   it("steps height in whole units and splits the baseplate", () => {
