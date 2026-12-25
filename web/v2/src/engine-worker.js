@@ -1,10 +1,12 @@
 import Module from "../vendor/manifold/manifold.js";
 import { binPieces, buildBaseplate, stlBytes, trackObjects, trianglePositions } from "./geometry.js";
 
-const ready = Module().then((wasm) => {
+let engine;
+// A dropped download is forgotten, so the next request tries again.
+const ready = () => engine ??= Module().then((wasm) => {
   wasm.setup();
   return { wasm, free: trackObjects(wasm) };
-});
+}).catch((error) => { engine = null; throw error; });
 
 const jobs = {
   // Whole bin at its place in the drawer, for the 3D view.
@@ -17,7 +19,7 @@ const jobs = {
 
 self.onmessage = async ({ data: { id, job, args } }) => {
   try {
-    const { wasm, free } = await ready;
+    const { wasm, free } = await ready();
     let parts;
     try { parts = jobs[job](wasm, args); } finally { free(); }
     self.postMessage({ id, parts }, parts.map((p) => p.buffer));

@@ -129,3 +129,16 @@ test.describe("phone", () => {
     await expect(page.locator("#fit")).toBeHidden();
   });
 });
+
+test("a dropped engine download recovers on the next try", async ({ page, context }) => {
+  let drop = true;
+  await context.route("**/manifold.wasm", (route) => (drop ? route.abort() : route.continue()));
+  const view = (v) => page.locator(`[data-act="view"][data-v="${v}"]:visible`).click();
+  await view("3d");
+  await expect(page.getByText("The 3D view couldn't load.")).toBeVisible();
+  drop = false;
+  errors.length = 0;
+  await view("plan");
+  await view("3d");
+  await expect(page.locator("#canvas3d canvas")).toBeVisible();
+});

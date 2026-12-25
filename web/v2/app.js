@@ -404,7 +404,7 @@ function plate() {
     plateMesh = previewPlate(cols, rows, cell).then((p) => {
       for (let i = 0; i < p.length; i += 3) { p[i + 1] -= rows * cell; p[i + 2] -= 0.26; }
       return p;
-    });
+    }).catch((error) => { plateKey = null; throw error; });
   }
   return plateMesh;
 }
