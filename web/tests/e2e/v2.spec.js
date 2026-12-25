@@ -105,7 +105,8 @@ test.describe("desktop", () => {
     const first = { drawer: { width_mm: 500, depth_mm: 420, height_mm: 80 }, grid: { cell_mm: 42, clearance_mm: 0.25 }, printer: { bed_x_mm: 256, bed_y_mm: 256, bed_z_mm: 256 }, buckets: [
       { id: "a", name: "<b>x</b>", base_cells: { x: 0, y: 0, w: 1, d: 1 }, body_mm: { x: 0, y: 0, w: 42, d: 42 }, height_mm: 42 }] };
     await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(first)) });
-    await expect(page.locator("#toast")).toContainText("clearance");
+    await expect(page.locator("#toast")).toContainText("saved sizes");
+    expect((await project(page)).buckets[0].body_mm).toEqual({ x: 0, y: 0, w: 42, d: 42 });
     await expect(page.locator(".row").first()).toContainText("<b>x</b>");
     await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from('{"buckets":[{}]}') });
     await expect(page.locator("#toast")).toContainText("isn't a drawer project");
