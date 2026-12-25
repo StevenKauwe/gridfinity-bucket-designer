@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gridfinity drawer designer</title>
+<meta name="description" content="Plan a drawer of Gridfinity bins and download the files to print it.">
+<meta name="theme-color" content="#E8ECEE">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2323292C'/%3E%3Cpath d='M5 5h14v6h-7v8H5z' fill='%23FF6B1A'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="./style.css">
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.min.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+  "jszip":"https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm"}}</script>
+</head>
+<body>
+<div id="app">
+  <header id="top"></header>
+  <aside id="left" aria-label="Drawer and bins"></aside>
+  <main id="stage">
+    <div id="plan"><svg id="svg" role="group" aria-label="Drawer plan" preserveAspectRatio="xMidYMid meet"></svg><button id="fit" class="btn" data-act="fit" hidden>Show whole drawer</button></div>
+    <div id="space" hidden><div id="canvas3d"></div><p id="busy3d" role="status" hidden>Building 3D view…</p></div>
+    <div id="tools"></div>
+  </main>
+  <aside id="right" aria-label="Selected bin"><div id="mini3d" hidden></div><div id="inspect"></div></aside>
+  <footer id="foot"></footer>
+</div>
+<dialog id="menu" aria-labelledby="menuTitle"></dialog>
+<dialog id="print" aria-labelledby="printTitle"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<input id="file" type="file" accept=".json,application/json" hidden>
+<noscript>This designer needs JavaScript.</noscript>
+<script type="module" src="./app.js"></script>
+</body>
+</html>

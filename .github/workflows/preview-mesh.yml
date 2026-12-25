@@ -30,4 +30,4 @@ jobs:
           npm ci
           npm test
           npx playwright install --with-deps chromium
-          npx playwright test tests/e2e/preview.spec.js tests/e2e/export.spec.js tests/e2e/fit-transforms.spec.js tests/e2e/render-cache.spec.js tests/e2e/distinct-cad.spec.js
+          npx playwright test tests/e2e/preview.spec.js tests/e2e/export.spec.js tests/e2e/fit-transforms.spec.js tests/e2e/render-cache.spec.js tests/e2e/distinct-cad.spec.js tests/e2e/v2.spec.js
