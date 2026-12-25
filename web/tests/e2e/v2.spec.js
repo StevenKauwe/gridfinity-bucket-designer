@@ -1,0 +1,131 @@
+import { readFile } from "node:fs/promises";
+import { devices, expect, test } from "@playwright/test";
+import JSZip from "jszip";
+
+const phone = { ...devices["iPhone 13"], defaultBrowserType: undefined };
+delete phone.defaultBrowserType;
+
+let errors;
+test.beforeEach(async ({ page }) => {
+  errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error") errors.push(m.text()); });
+  await page.goto("/v2/");
+  await expect(page.locator("#svg .frame")).toBeVisible();
+});
+test.afterEach(() => expect(errors).toEqual([]));
+
+const project = (page) => page.evaluate(() => JSON.parse(localStorage.getItem("gridfinity-v2")));
+async function spot(page, x, y) {
+  return page.evaluate(([cx, cy]) => {
+    const m = document.getElementById("svg").getScreenCTM();
+    return { x: m.e + (cx + 0.5) * 42 * m.a, y: m.f + (cy + 0.5) * 42 * m.d };
+  }, [x, y]);
+}
+async function drag(page, ...cells) {
+  const [first, ...rest] = await Promise.all(cells.map((c) => spot(page, ...c)));
+  await page.mouse.move(first.x, first.y);
+  await page.mouse.down();
+  for (const p of rest) await page.mouse.move(p.x, p.y, { steps: 4 });
+  await page.mouse.up();
+}
+async function saved(page, click) {
+  const [d] = await Promise.all([page.waitForEvent("download"), click()]);
+  return { name: d.suggestedFilename(), bytes: await readFile(await d.path()) };
+}
+const triangles = (b) => b.readUInt32LE(80);
+
+function common() {
+  test("draw, move, undo, and keep the drawer after a reload", async ({ page }) => {
+    await drag(page, [0, 0], [2, 1]);
+    let p = await project(page);
+    expect(p.buckets[0].base_cells).toEqual({ x: 0, y: 0, w: 3, d: 2 });
+    await drag(page, [1, 1], [4, 4]);
+    p = await project(page);
+    expect(p.buckets[0].base_cells).toMatchObject({ x: 3, y: 3 });
+    await page.locator('[data-act="undo"]').click();
+    expect((await project(page)).buckets[0].base_cells).toMatchObject({ x: 0, y: 0 });
+    await page.reload();
+    await expect(page.locator("#svg .bin")).toHaveCount(1);
+  });
+
+  test("refuses to draw or drop one bin over another", async ({ page }) => {
+    await drag(page, [0, 0], [1, 1]);
+    await drag(page, [3, 0], [4, 1]);
+    await drag(page, [6, 0], [4, 0]);
+    await expect(page.locator("#toast")).toContainText("can't overlap");
+    await drag(page, [3, 0], [1, 0]);
+    await expect(page.locator("#toast")).toContainText("already a bin");
+    expect((await project(page)).buckets.map((b) => b.base_cells.x)).toEqual([0, 3]);
+  });
+
+  test("shape an L and save it quickly the first time", async ({ page }) => {
+    await drag(page, [0, 0], [2, 0]);
+    await page.locator('[data-act="reshape"]').click();
+    await drag(page, [0, 0], [0, 2]);
+    expect((await project(page)).buckets[0].cells_xy).toHaveLength(5);
+    const at = await spot(page, 2, 0);
+    await page.mouse.click(at.x, at.y);
+    expect((await project(page)).buckets[0].cells_xy).toHaveLength(4);
+    if (await page.locator('[data-act="done"]').isVisible()) await page.locator('[data-act="done"]').click();
+    const start = Date.now();
+    const file = await saved(page, () => page.locator('[data-act="stl"]').click());
+    expect(Date.now() - start).toBeLessThan(5000);
+    expect(file.name).toBe("bin-1.stl");
+    expect(file.bytes.length).toBe(84 + 50 * triangles(file.bytes));
+  });
+
+  test("print files hold every bin, plate piece and the project", async ({ page }) => {
+    await page.locator('[data-act="example"]:visible').click();
+    await page.locator('[data-act="print"]:visible').click();
+    const button = page.locator('[data-act="download"]');
+    await expect(button).toHaveText("Download 19 files (.zip)");
+    const { bytes, name } = await saved(page, () => button.click());
+    expect(name).toBe("workshop-drawer.zip");
+    const zip = await JSZip.loadAsync(bytes);
+    const names = Object.keys(zip.files);
+    expect(names.filter((n) => n.startsWith("baseplate-")).sort()).toEqual(["baseplate-5x5-1.stl", "baseplate-5x5-2.stl", "baseplate-6x5-1.stl", "baseplate-6x5-2.stl"]);
+    expect(names).toContain("tape-and-glue.stl");
+    expect(names).toContain("workshop-drawer.json");
+  });
+
+  test("shows the drawer in 3D and has no sideways scroll", async ({ page }) => {
+    await page.locator('[data-act="example"]:visible').click();
+    await page.locator('[data-act="view"][data-v="3d"]:visible').click();
+    await expect(page.locator("#canvas3d canvas")).toBeVisible();
+    await expect(page.locator("#busy3d")).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+}
+
+test.describe("desktop", () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+  common();
+  test("opens a project from the first site", async ({ page }) => {
+    const first = { drawer: { width_mm: 500, depth_mm: 420, height_mm: 80 }, grid: { cell_mm: 42, clearance_mm: 0.25 }, printer: { bed_x_mm: 256, bed_y_mm: 256, bed_z_mm: 256 }, buckets: [
+      { id: "a", name: "<b>x</b>", base_cells: { x: 0, y: 0, w: 1, d: 1 }, body_mm: { x: 0, y: 0, w: 42, d: 42 }, height_mm: 42 }] };
+    await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(first)) });
+    await expect(page.locator("#toast")).toContainText("clearance");
+    await expect(page.locator(".row").first()).toContainText("<b>x</b>");
+    await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from('{"buckets":[{}]}') });
+    await expect(page.locator("#toast")).toContainText("isn't a drawer project");
+    expect((await project(page)).buckets).toHaveLength(1);
+  });
+});
+test.describe("phone", () => {
+  test.use(phone);
+  common();
+  test("touch: drag draws a bin, a pinch zooms without drawing", async ({ page, context }) => {
+    const cdp = await context.newCDPSession(page);
+    const send = (type, ...points) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map((p, id) => ({ ...p, id })) });
+    const [a, b, c, d] = await Promise.all([[1, 1], [3, 2], [5, 5], [8, 8]].map((p) => spot(page, ...p)));
+    await send("touchStart", a); await send("touchMove", { x: (a.x + b.x) / 2, y: a.y }); await send("touchMove", b); await send("touchEnd");
+    expect((await project(page)).buckets[0].base_cells).toEqual({ x: 1, y: 1, w: 3, d: 2 });
+    await send("touchStart", c); await send("touchStart", c, d);
+    await send("touchMove", { x: c.x - 60, y: c.y - 60 }, { x: d.x + 20, y: d.y + 20 }); await send("touchEnd");
+    await expect(page.locator("#fit")).toBeVisible();
+    expect((await project(page)).buckets).toHaveLength(1);
+    await page.locator("#fit").tap();
+    await expect(page.locator("#fit")).toBeHidden();
+  });
+});
