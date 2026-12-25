@@ -112,17 +112,56 @@ describe("any joined shape", () => {
 });
 
 describe("splitting for the print bed", () => {
-  it.each([["rectangle", rect(0, 0, 8, 2)], ["L", [...rect(0, 0, 8, 2), ...rect(0, 2, 2, 6)]]])("%s: pieces fit and lose nothing", (_, cells) => {
-    const b = bin(cells);
-    const pieces = binPieces(wasm, b, project);
-    expect(pieces.length).toBeGreaterThan(1);
-    for (const p of pieces) {
-      const { min, max } = p.boundingBox();
-      expect(max[0] - min[0]).toBeLessThanOrEqual(256);
-      expect(max[1] - min[1]).toBeLessThanOrEqual(256);
+  const size = (s) => { const { min, max } = s.boundingBox(); return max.map((v, i) => +(v - min[i]).toFixed(2)); };
+  // Area that would print over thin air: faces flatter than 45 degrees, looking down, above the bed.
+  const unsupported = (solid) => {
+    const p = trianglePositions(solid);
+    let area = 0;
+    for (let i = 0; i < p.length; i += 9) {
+      const [ax, ay, az, bx, by, bz] = [3, 4, 5, 6, 7, 8].map((k) => p[i + k] - p[i + (k % 3)]);
+      const n = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx], len = Math.hypot(...n);
+      if (len > 1e-9 && n[2] / len < -0.72 && p[i + 2] > 0.1) area += len / 2;
     }
-    const whole = buildBin(wasm, b, 42)[0].volume();
-    expect(pieces.reduce((sum, p) => sum + p.volume(), 0) / whole).toBeCloseTo(1, 4);
+    return area;
+  };
+  const cases = {
+    "5 by 7": [rect(0, 0, 5, 7), {}, 2], wide: [rect(0, 0, 8, 2), {}, 2], L: [[...rect(0, 0, 8, 2), ...rect(0, 2, 2, 6)], {}, 3],
+    "both ways, scoop": [rect(0, 0, 7, 7), { scoop: 1 }, 4], "no lip": [rect(0, 0, 3, 8), { include_lip: false }, 2],
+    low: [rect(0, 0, 2, 7), { height_mm: 21 }, 2], lowest: [rect(0, 0, 2, 7), { height_mm: 14 }, 2],
+    "no spare room": [rect(0, 0, 2, 12), {}, 2], "three long": [rect(0, 0, 2, 13), {}, 3], holes: [rect(0, 0, 7, 1), { magnet_holes: true, screw_holes: true }, 2],
+  };
+  for (const [name, [cells, extra, count]] of Object.entries(cases)) {
+    it(`${name}: pieces fit the bed and each other`, () => {
+      const b = bin(cells, extra);
+      const whole = buildBin(wasm, b, 42)[0], pieces = binPieces(wasm, b, project);
+      expect(pieces).toHaveLength(count);
+      for (const p of pieces) {
+        expect(p.status()).toBe("NoError");
+        expect(Math.max(...size(p).slice(0, 2))).toBeLessThanOrEqual(256);
+      }
+      for (let i = 0; i < pieces.length; i++) for (let j = 0; j < i; j++) expect(overlap(pieces[i], pieces[j])).toBeLessThan(0.01);
+      const all = wasm.Manifold.union(pieces);
+      expect(size(all)).toEqual(size(whole));
+      // Only glue gaps are missing, and only the tabs are added, above the floor.
+      expect(whole.subtract(all).volume()).toBeLessThan(0.004 * whole.volume());
+      expect(overlap(all.subtract(whole), wasm.Manifold.cube([2000, 2000, 107], true).translate([0, 0, -46.61]))).toBeLessThan(0.01);
+      expect(pieces.reduce((sum, p) => sum + unsupported(p), 0)).toBeLessThan(unsupported(whole) + 1);
+    });
+  }
+
+  it("the smaller piece slides in along the cut and cannot lift out", () => {
+    const [big, small] = binPieces(wasm, bin(rect(0, 0, 5, 7)), project);
+    expect(size(big)).toEqual([209.8, 251.9, 42]);
+    expect(size(small)).toEqual([209.8, 51.9, 42]);
+    for (let d = 0; d <= 12; d += 1) expect(overlap(big, small.translate([0, -d, 0]))).toBeLessThan(0.01);
+    for (const move of [[0, 0, 0.5], [0, 0, -0.5], [0.5, 0, 0], [-0.5, 0, 0]]) expect(overlap(big, small.translate(move))).toBeGreaterThan(0.1);
+  });
+
+  it("a glued bin still sits in the baseplate and stacks", () => {
+    const b = bin(rect(0, 0, 2, 7)), all = wasm.Manifold.union(binPieces(wasm, b, project));
+    const plate = buildBaseplate(wasm, 2, 7, 42).translate([0, -7 * 42, -0.26]);
+    expect(overlap(all, plate)).toBeLessThan(0.5);
+    expect(overlap(all, all.translate([0, 0, b.height_mm - LIP_H]))).toBeLessThan(0.5);
   });
 });
 

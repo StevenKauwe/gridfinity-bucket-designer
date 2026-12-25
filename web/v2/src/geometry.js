@@ -314,10 +314,11 @@ function feet(wasm, cells, outline, bucket, cell) {
   return [wasm.Manifold.union(all).intersect(body)];
 }
 
+const scoopRadius = (amount, height, lip) => Math.min(1, amount) * (height - BASE_H - (lip ? LIP_H + LIP_SUPPORT : 0)) / 2;
+
 // Ramp along every wall that faces the front of the drawer.
 function scoops(wasm, outline, amount, height, lip) {
-  const depth = height - BASE_H - (lip ? LIP_H + LIP_SUPPORT : 0);
-  const r = Math.min(1, amount) * depth / 2;
+  const r = scoopRadius(amount, height, lip);
   if (!(r > FILLET / 4)) return [];
   const profile = [[-0.5, -0.5], [r, -0.5], [r, 0]];
   for (let i = 1; i <= 24; i++) {
@@ -360,8 +361,89 @@ export function buildBin(wasm, bucket, cell) {
 }
 
 /**
- * Printable pieces of a bin. An oversized bin is cut straight through on cell
- * lines, so the pieces meet flush and share one open interior.
+ * Glue joint between two pieces of a split bin. The smaller piece carries it:
+ * a tab along the inside of each wall and a sloped tongue across the floor. It
+ * slides in along the cut. Every underside rises at 45 degrees, so it prints
+ * without support, and nothing reaches below the floor into the baseplate.
+ */
+export const JOINT = { gap: 0.15, reach: 10, tab: 1.2, root: 4, tongue: 1.5 };
+
+/** Solid from a side profile of [along, z] points; `along` runs from the cut into the other piece. */
+function prism(wasm, profile, seam, from, to) {
+  const ccw = profile.reduce((sum, [x, z], i) => {
+    const [u, v] = profile[(i + 1) % profile.length];
+    return sum + x * v - u * z;
+  }, 0) > 0;
+  const solid = wasm.Manifold.extrude(wasm.CrossSection.evenOdd([ccw ? profile : [...profile].reverse()]), to - from);
+  // Local (along, z, across) to drawer axes. Both maps are plain rotations.
+  if (seam.axis === "y") {
+    const up = solid.rotate([90, 0, 90]); // (across, along, z)
+    return seam.dir > 0 ? up.translate([from, seam.at, 0]) : up.rotate([0, 0, 180]).translate([to, seam.at, 0]);
+  }
+  const up = solid.rotate([90, 0, 0]); // (along, -across, z)
+  return seam.dir > 0 ? up.translate([seam.at, to, 0]) : up.rotate([0, 0, 180]).translate([seam.at, from, 0]);
+}
+
+function joint(wasm, bucket, cell, seam, others) {
+  const { gap, reach, tab, root, tongue } = JOINT;
+  const length = Math.min(reach, seam.room);
+  const lip = bucket.include_lip !== false;
+  const height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
+  const top = lip ? height - LIP_H - 1.2 - (LIP_DEPTH - WALL) - gap : height;
+  const start = BASE_H + FILLET + 0.2;
+  const end = Math.min(length, top - start - 1);
+  const alongX = seam.axis === "x";
+  const tongues = [], grooves = [], tabs = [];
+
+  for (const cells of cellGroups(bucket.cells_xy)) {
+    for (const loop of binOutline(cells, bucket, cell).loops) loop.forEach((c, i) => {
+      const next = loop[(i + 1) % loop.length];
+      if (alongX ? !c.dx : !c.dy) return;
+      const span = alongX ? [c.x, next.x] : [c.y, next.y];
+      const past = Math.max(...span.map((v) => (v - seam.at) * seam.dir));
+      const before = Math.max(...span.map((v) => (seam.at - v) * seam.dir));
+      if (end < 3 || past < end + R + 1 || before < root + R) return;
+      if (Number(bucket.scoop) > 0 && c.dx === 1) return; // the scoop is a big joint face already
+      const wall = alongX ? c.y : c.x, inward = alongX ? c.dx : -c.dy;
+      const strip = (profile, near) => {
+        const ends = [wall + inward * near, wall + inward * (WALL + gap + tab)].sort((p, q) => p - q);
+        return prism(wasm, profile, seam, ...ends);
+      };
+      tabs.push(wasm.Manifold.union([
+        strip([[-root, BASE_H - 0.1], [0, BASE_H - 0.1], [0, top], [-root, top]], WALL / 2),
+        strip([[-0.5, start - 0.5], [end, start + end], [end, top], [-0.5, top]], WALL + gap),
+      ]));
+    });
+
+    // The tongue runs wherever the bin has floor on both sides, clear of the walls and other cuts.
+    if (length < tongue) continue;
+    const ramp = Number(bucket.scoop) > 0 ? Math.max(0, scoopRadius(Number(bucket.scoop), height, lip)) : 0;
+    const underRamp = (y) => ramp && binOutline(cells, bucket, cell).loops.flat().some((c) => c.dx === 1 && y > c.y && y < c.y + WALL + ramp + 2);
+    if (!alongX && underRamp(seam.at)) continue;
+    const has = new Set(cells.map(([x, y]) => key(x, y)));
+    const line = Math.round((alongX ? seam.at : -seam.at) / cell);
+    const rows = cells.filter(([x, y]) => (alongX ? x === line && has.has(key(x - 1, y)) : y === line && has.has(key(x, y - 1))))
+      .map(([x, y]) => (alongX ? -y - 1 : x)).sort((p, q) => p - q);
+    const runs = [];
+    for (const n of rows) {
+      if (runs.length && runs.at(-1)[1] === n && !others.some((v) => Math.abs(v - n * cell) < 1)) runs.at(-1)[1] = n + 1;
+      else runs.push([n, n + 1]);
+    }
+    for (const [from, to] of runs) {
+      const a = from * cell + WALL + Math.max(FILLET, alongX ? ramp : 0) + 1, b = to * cell - WALL - FILLET - 1;
+      if (b - a < 5) continue;
+      const under = 5.1, g = gap * Math.SQRT2;
+      tongues.push(prism(wasm, [[-1, under], [0, under], [tongue, under + tongue], [tongue, BASE_H], [-1, BASE_H]], seam, a, b));
+      grooves.push(prism(wasm, [[-1, under - g], [0, under - g], [tongue + gap, under - g + tongue + gap],
+        [tongue + gap, BASE_H + gap], [-1, BASE_H + gap]], seam, a - gap, b + gap));
+    }
+  }
+  return { tongues, grooves, tabs };
+}
+
+/**
+ * Printable pieces of a bin. An oversized bin is cut on cell lines into pieces
+ * that slot together and share one open interior.
  */
 export function binPieces(wasm, bucket, project) {
   const cell = project.grid.cell_mm;
@@ -373,18 +455,49 @@ export function binPieces(wasm, bucket, project) {
   if (!split) return solids;
   const xs = splitAxisOnBaseCells({ baseStart: base.x, baseCount: base.w, bodyStart: body.x, bodySize: body.w, bedSize: bedX, cell });
   const ys = splitAxisOnBaseCells({ baseStart: base.y, baseCount: base.d, bodyStart: body.y, bodySize: body.d, bedSize: bedY, cell });
-  const pieces = [];
-  for (const [, , y, d] of ys) for (const [, , x, w] of xs) {
-    // Outer pieces reach past the body so only real seams get cut.
-    const x0 = x === body.x ? x - 5 : x, x1 = x + w >= body.x + body.w - EPS ? x + w + 5 : x + w;
-    const y0 = y === body.y ? y - 5 : y, y1 = y + d >= body.y + body.d - EPS ? y + d + 5 : y + d;
-    const region = wasm.Manifold.cube([x1 - x0, y1 - y0, bucket.height_mm + 100]).translate([x0, -y1, -10]);
-    for (const solid of solids) {
-      const cut = solid.intersect(region);
-      if (!cut.isEmpty()) pieces.push(...cut.decompose());
+  const { Manifold } = wasm;
+  const cutsX = xs.slice(1).map(([, , x]) => x), cutsY = ys.slice(1).map(([, , y]) => -y);
+  const far = 1e4;
+
+  const cutAlong = (parts, axis, ranges, bed, others) => {
+    // Room left on the bed beside each piece, less 1 mm, shared if it carries two joints.
+    const room = ranges.map(([, , , size]) => bed - size - 1);
+    let done = [], rest = parts;
+    for (let i = 1; i < ranges.length; i++) {
+      const later = room[i] >= room[i - 1];
+      const k = later ? i : i - 1;
+      const at = axis === "x" ? ranges[i][2] : -ranges[i][2];
+      // `dir` points from the piece that carries the joint into its neighbour.
+      const dir = (axis === "x" ? 1 : -1) * (later ? -1 : 1);
+      const seam = { axis, at, dir, room: Math.max(0, room[k]) };
+      room[k] -= Math.min(JOINT.reach, seam.room);
+      const side = Manifold.cube([far, far, far]).translate(
+        axis === "x" ? [dir > 0 ? at : at - far, -far / 2, -10] : [-far / 2, dir > 0 ? at : at - far, -10]);
+      const { tongues, grooves, tabs } = joint(wasm, bucket, cell, seam, others);
+      const earlier = [], next = [];
+      for (const solid of rest) {
+        let other = solid.intersect(side), carrier = solid.subtract(side);
+        if (!other.isEmpty() && !carrier.isEmpty()) {
+          if (tongues.length) {
+            carrier = Manifold.union([carrier, Manifold.union(tongues).intersect(solid)]);
+            other = other.subtract(Manifold.union(grooves));
+          }
+          // A tab that would meet something inside the bin, such as a scoop, is left out.
+          const fits = tabs.filter((t) => !t.intersect(carrier).isEmpty() && t.intersect(other).volume() < 0.01);
+          if (fits.length) carrier = Manifold.union([carrier, ...fits]);
+        }
+        const [first, second] = later ? [other, carrier] : [carrier, other];
+        if (!first.isEmpty()) earlier.push(first);
+        if (!second.isEmpty()) next.push(second);
+      }
+      done = [...done, ...earlier];
+      rest = next;
     }
-  }
-  return pieces;
+    return [...done, ...rest];
+  };
+  const strips = xs.length > 1 ? cutAlong(solids, "x", xs, bedX, cutsY) : solids;
+  const pieces = ys.length > 1 ? cutAlong(strips, "y", ys, bedY, cutsX) : strips;
+  return pieces.flatMap((p) => p.decompose());
 }
 
 /** Plain open baseplate, w by d cells, with its corner at the origin. */
