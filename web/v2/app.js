@@ -141,9 +141,8 @@ ${buckets.map((b) => `<li><button class="row" data-act="pick" data-id="${esc(b.i
 
 const isSplit = (project, b) => tooBigForBed(project, b) && !!b.split?.enabled && b.split.strategy === "naive";
 const JOIN_NOTE = {
-  rails: "Slide the pieces together. The walls hook into each other.",
-  keys: "Slide the pieces together, then push a key onto each wall.",
-  butterfly: "Slide the pieces together, then press a key into the floor.",
+  keys: "Slide the pieces together. Put a key on each wall and slide it down.",
+  butterfly: "The same wall keys, and a key to press into the floor.",
   plain: "A straight cut, for tape or glue.",
 };
 const JOIN_LIMIT = {
@@ -152,7 +151,7 @@ const JOIN_LIMIT = {
 };
 function joinHtml(b) {
   const join = joinOf(b), limit = joinLimit(b, state.project);
-  return `<div class="join"><h3>Join the pieces with</h3>${seg("Join the pieces with", "join", [["rails", "Hooks"], ["keys", "Wall keys"], ["butterfly", "Butterfly"], ["plain", "None"]], join)}
+  return `<div class="join"><h3>Join the pieces with</h3>${seg("Join the pieces with", "join", [["keys", "Wall keys"], ["butterfly", "Butterfly"], ["plain", "None"]], join)}
 <p class="fine">${limit === "room" ? JOIN_LIMIT.room : JOIN_NOTE[join]}</p>${limit === "low" ? `<p class="fine">${JOIN_LIMIT.low}</p>` : ""}</div>`;
 }
 

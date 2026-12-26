@@ -95,14 +95,14 @@ function common() {
     await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(big)) });
     await page.locator('[data-act="pick"][data-id="a"]:visible').click();
     const join = (v) => page.locator(`[data-act="join"][data-v="${v}"]`);
-    await expect(join("rails")).toHaveAttribute("aria-pressed", "true");
+    await expect(join("keys")).toHaveAttribute("aria-pressed", "true");
     await join("butterfly").click();
     expect((await project(page)).buckets[0].split.join).toBe("butterfly");
     await page.reload();
     expect((await project(page)).buckets[0].split.join).toBe("butterfly");
     await page.locator('[data-act="pick"][data-id="a"]:visible').click();
     const stl = await saved(page, () => page.locator('[data-act="stl"]').click());
-    expect(Object.keys((await JSZip.loadAsync(stl.bytes)).files).sort()).toEqual(["pens-floor-key-print-1.stl", "pens-part-1.stl", "pens-part-2.stl"]);
+    expect(Object.keys((await JSZip.loadAsync(stl.bytes)).files).sort()).toEqual(["pens-floor-key-print-1.stl", "pens-part-1.stl", "pens-part-2.stl", expect.stringMatching(/^pens-wall-key-[\d.]+-mm-print-2\.stl$/)]);
     const one = await saved(page, () => page.locator('[data-act="bambu"]').click());
     expect(one.name).toBe("pens.3mf");
     await page.locator('[data-act="print"]:visible').click();

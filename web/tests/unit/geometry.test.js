@@ -155,26 +155,31 @@ describe("splitting for the print bed", () => {
     }, 60_000);
   }
 
-  it("every join slides straight together, and then blocks the ways it says it does", () => {
-    for (const [join, pulls] of [["rails", false], ["keys", true], ["butterfly", true]]) {
+  it("every join slides straight together, and then holds in every direction", () => {
+    for (const join of ["keys", "butterfly"]) {
       const { pieces: [big, small], loose } = binParts(wasm, split(rect(0, 0, 2, 7), {}, join), project);
       for (let d = 0; d <= 12; d += 1) expect(overlap(big, small.translate([0, -d, 0]))).toBeLessThan(0.01);
-      const moved = (v) => overlap(big, union([small, ...loose.map((l) => l.solid)]).translate(v));
-      if (pulls) expect(moved([0, -0.5, 0])).toBeGreaterThan(5); // hooks alone hold a pull by friction
-      for (const v of [[0, 0, 0.8], [0, 0, -0.8], [0.5, 0, 0], [-0.5, 0, 0]]) expect(moved(v)).toBeGreaterThan(5);
+      const rest = union([small, ...loose.map((l) => l.solid)]);
+      for (const v of [[0, -0.5, 0], [0, 0, 0.8], [0, 0, -0.8], [0.5, 0, 0], [-0.5, 0, 0]]) expect(overlap(big, rest.translate(v))).toBeGreaterThan(1);
     }
   });
 
-  it("hooks keep a wall from peeling inward or outward", () => {
-    const [big, small] = binPieces(wasm, split(rect(0, 0, 2, 7), {}, "rails"), project);
-    // One wall alone, above the floor.
-    const wall = wasm.Manifold.cube([8, 400, 23]).translate([0, -400, 9]);
-    for (const x of [0.6, -0.6]) expect(overlap(big, small.intersect(wall).translate([x, 0, 0]))).toBeGreaterThan(5);
+  it("a wall key goes flat onto the wall under the lip, slides down, and cannot peel off", () => {
+    for (const [cells, side, include_lip] of [[rect(0, 0, 2, 7), [1, 0], true], [rect(0, 0, 2, 7), [1, 0], false], [rect(0, 0, 7, 2), [0, 1], true]]) {
+      const { pieces, loose } = binParts(wasm, split(cells, { include_lip }, "keys"), project), bin = union(pieces);
+      expect(loose).toHaveLength(2);
+      // The key on the low side of the bin, whose inside is toward +x or +y.
+      const [key] = loose.map((l) => l.solid).sort((a, b) => a.boundingBox().min[side[0] ? 0 : 1] - b.boundingBox().min[side[0] ? 0 : 1]);
+      const at = (off, up) => overlap(bin, key.translate([side[0] * off, side[1] * off, up]));
+      for (const off of [8, 4, 2, 1, 0.5, 0]) expect(at(off, 3)).toBeLessThan(0.01);
+      for (const up of [2.5, 2, 1.5, 1, 0.5, 0]) expect(at(0, up)).toBeLessThan(0.01);
+      expect(at(0.6, 0)).toBeGreaterThan(1);
+    }
   });
 
   it("says when a join has to be left out", () => {
-    expect(joinLimit(split(rect(0, 0, 5, 7), {}, "rails"), project)).toBe(null);
-    expect(joinLimit(split(rect(0, 0, 2, 12), {}, "rails"), project)).toBe("room");
+    expect(joinLimit(split(rect(0, 0, 5, 7), {}, "keys"), project)).toBe(null);
+    expect(joinLimit(split(rect(0, 0, 2, 12), {}, "keys"), project)).toBe("room");
     expect(joinLimit(split(rect(0, 0, 2, 12), {}, "plain"), project)).toBe(null);
     for (const height_mm of [14, 21, 28, 42]) {
       const b = split(rect(0, 0, 2, 7), { height_mm }, "keys");
@@ -215,14 +220,14 @@ describe("Bambu Studio projects", () => {
     const b = bin(rect(0, 0, 2, 7), { name: "A <b>" });
     b.split = { ...b.split, join: "butterfly" };
     const objects = [...projectObjects(wasm, b.name, binParts(wasm, b, project)), { ...plateObject(wasm, 2, 2, 42), count: 2 }];
-    expect(objects.map((o) => [o.count ?? 1, o.zones?.length ?? 0])).toEqual([[1, 3], [1, 3], [2, 0], [2, 0]]); // floor and both walls
+    expect(objects.map((o) => [o.count ?? 1, o.zones?.length ?? 0])).toEqual([[1, 3], [1, 3], [2, 0], [2, 0], [2, 0]]); // floor and both walls
     const files = Object.fromEntries(bambuFiles(objects, project.printer).map((f) => [f.name, f.text]));
     const settings = files["Metadata/model_settings.config"], model = files["3D/3dmodel.model"];
     expect(settings.match(/subtype="modifier_part"/g)).toHaveLength(6);
     expect(settings.match(/key="sparse_infill_density" value="100%"/g)).toHaveLength(6);
-    expect(settings.match(/key="wall_loops" value="4"/g)).toHaveLength(1);
+    expect(settings.match(/key="wall_loops" value="4"/g)).toHaveLength(2);
     expect(settings).not.toContain("<b>");
-    expect(model.match(/<item /g)).toHaveLength(6);
+    expect(model.match(/<item /g)).toHaveLength(8);
     // Every index in the model names a vertex that exists.
     for (const [, vertices, triangles] of model.matchAll(/<vertices>(.*?)<\/vertices><triangles>(.*?)<\/triangles>/g)) {
       const n = vertices.split("<vertex").length - 1;
