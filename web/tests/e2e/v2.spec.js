@@ -108,10 +108,20 @@ function common() {
     await page.locator('[data-act="print"]:visible').click();
     const button = page.locator('[data-act="download"]');
     await expect(button).toHaveText("Download long.3mf");
+    const own = new JSZip().file("Metadata/project_settings.config", JSON.stringify({ version: "02.09.02.62", printer_settings_id: "My P2S", print_settings_id: "0.20", filament_settings_id: ["My PLA"], curr_bed_type: "Textured PEI Plate" }));
+    await page.locator("#settingsFile").setInputFiles({ name: "mine.3mf", mimeType: "model/3mf", buffer: await own.generateAsync({ type: "nodebuffer" }) });
+    await expect(page.locator(".own")).toContainText("Textured PEI Plate");
     const all = await saved(page, () => button.click());
     const settings = await (await JSZip.loadAsync(all.bytes)).file("Metadata/model_settings.config").async("string");
     expect(settings).toContain("modifier_part");
     expect(settings).toContain("Baseplate");
+    expect(await (await JSZip.loadAsync(all.bytes)).file("Metadata/project_settings.config").async("string")).toContain("My PLA");
+    // Kept for the next visit, until it is removed.
+    await page.reload();
+    await page.locator('[data-act="print"]:visible').click();
+    await expect(page.locator(".own")).toContainText("My P2S");
+    await page.locator('[data-act="noSettings"]').click();
+    await expect(page.locator(".own")).toContainText("stay as you have them");
   });
 
   test("shows the drawer in 3D and has no sideways scroll", async ({ page }) => {

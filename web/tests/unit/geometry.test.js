@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import Module from "../../v2/vendor/manifold/manifold.js";
 import { defaultProject } from "../../src/models.js";
 import { fittedBody, newBin } from "../../v2/src/bins.js";
-import { bambuFiles, layOut } from "../../v2/src/bambu.js";
+import { bambuFiles, layOut, readSettings } from "../../v2/src/bambu.js";
 import { JOINS, LIP_H, binParts, binPieces, buildBaseplate, buildBin, cellGroups, joinLimit, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "../../v2/src/geometry.js";
 
 let wasm;
@@ -183,6 +183,20 @@ describe("splitting for the print bed", () => {
 });
 
 describe("Bambu Studio projects", () => {
+  it("carries the user's own settings whole, and claims none without them", () => {
+    const text = JSON.stringify({ version: "02.09.02.62", printer_settings_id: "P2S", print_settings_id: "0.20", filament_settings_id: ["PLA"], curr_bed_type: "Textured PEI Plate", printable_area: ["0x0", "256x0", "256x256", "0x256"] });
+    const own = readSettings(text);
+    expect(own.names).toEqual(["P2S", "0.20", "PLA", "Textured PEI Plate"]);
+    expect(own.bed).toEqual([256, 256]);
+    const objects = [plateObject(wasm, 1, 1, 42)];
+    const files = (o) => Object.fromEntries(bambuFiles(objects, project.printer, o).map((f) => [f.name, f.text]));
+    expect(files(own)["Metadata/project_settings.config"]).toBe(text);
+    expect(files(own)["3D/3dmodel.model"]).toContain(">BambuStudio-02.09.02.62<");
+    expect(files()).not.toHaveProperty(["Metadata/project_settings.config"]);
+    expect(files()["3D/3dmodel.model"]).toContain(">BambuStudio-00.00.00.00<");
+    for (const bad of [undefined, "x", "{}", text.replace("02.09.02.62", "<b>")]) expect(() => readSettings(bad)).toThrow("no printer settings");
+  });
+
   it("lays parts out inside the bed without touching", () => {
     const sizes = [[210, 252], [210, 52], [42, 42], [42, 42], [25, 24], [25, 24], [251.9, 251.9]];
     const spots = layOut(sizes, 256, 256);

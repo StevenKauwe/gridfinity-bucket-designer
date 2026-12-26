@@ -1,6 +1,7 @@
 // Bambu Studio project files (3MF). Each printable object is a normal part plus
 // optional modifier parts: zones that only change settings, such as the infill.
-// Printer, filament and quality are left out, so Bambu Studio keeps the user's own.
+// Without the user's own settings, printer, filament and plate type are left out:
+// Bambu Studio then keeps whatever is selected there. Its command line needs them.
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const n = (v) => +v.toFixed(5);
@@ -35,6 +36,23 @@ export function layOut(sizes, bedX, bedY) {
   });
 }
 
+/**
+ * Read the settings out of a project the user saved in Bambu Studio. They are
+ * kept whole, because Bambu Studio fills anything missing with its own defaults.
+ */
+export function readSettings(text) {
+  let config;
+  try { config = JSON.parse(text); } catch { /* not a settings file */ }
+  const first = (v) => String((Array.isArray(v) ? v[0] : v) ?? "");
+  const printer = first(config?.printer_settings_id), process = first(config?.print_settings_id), filament = first(config?.filament_settings_id);
+  const version = first(config?.version);
+  if (!printer || !process || !filament || !/^\d+(\.\d+){2,3}$/.test(version)) throw new Error("That project has no printer settings in it.");
+  const area = (Array.isArray(config.printable_area) ? config.printable_area : []).map((p) => String(p).split("x").map(Number));
+  const span = (i) => Math.max(...area.map((p) => p[i])) - Math.min(...area.map((p) => p[i]));
+  const bed = area.length > 2 && span(0) > 0 && span(1) > 0 ? [span(0), span(1)] : null;
+  return { text, version, bed, names: [printer, process, filament, first(config.curr_bed_type)].filter(Boolean) };
+}
+
 function meshXml({ vertices, triangles }) {
   const out = ["<mesh><vertices>"];
   for (let i = 0; i < vertices.length; i += 3) out.push(`<vertex x="${n(vertices[i])}" y="${n(vertices[i + 1])}" z="${n(vertices[i + 2])}"/>`);
@@ -48,8 +66,9 @@ function meshXml({ vertices, triangles }) {
  * Files of a 3MF project. Objects sit on z = 0 with their footprint centred on
  * the origin: { name, size: [w, d], mesh, count, settings, zones: [{ mesh, settings }] }.
  * `settings` are Bambu Studio's own names, for the whole object or for one zone.
+ * `own` is what `readSettings` returned, or nothing.
  */
-export function bambuFiles(objects, { bed_x_mm: bedX, bed_y_mm: bedY }) {
+export function bambuFiles(objects, { bed_x_mm: bedX, bed_y_mm: bedY }, own) {
   const copies = objects.flatMap((o, i) => Array.from({ length: o.count ?? 1 }, (_, copy) => ({ i, copy })));
   const spots = layOut(copies.map(({ i }) => objects[i].size), bedX, bedY);
   const plates = Math.max(...spots.map((s) => s.plate)) + 1;
@@ -76,8 +95,11 @@ export function bambuFiles(objects, { bed_x_mm: bedX, bed_y_mm: bedY }) {
   return [
     { name: "[Content_Types].xml", text: `${head}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>` },
     { name: "_rels/.rels", text: `${head}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel-1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>` },
-    // Bambu Studio only reads part settings from files that name it as the application.
-    { name: "3D/3dmodel.model", text: `${head}<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021"><metadata name="Application">BambuStudio-02.00.00.00</metadata><metadata name="BambuStudio:3mfVersion">1</metadata><resources>${resources.join("")}</resources><build>${items.join("")}</build></model>` },
+    // Bambu Studio only applies a project's settings if the file names it as the
+    // application. With no settings, version 0 makes it say the file comes from
+    // elsewhere, instead of blaming an old Bambu Studio. It reads the zones either way.
+    { name: "3D/3dmodel.model", text: `${head}<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:BambuStudio="http://schemas.bambulab.com/package/2021"><metadata name="Application">BambuStudio-${own?.version ?? "00.00.00.00"}</metadata><metadata name="BambuStudio:3mfVersion">1</metadata><resources>${resources.join("")}</resources><build>${items.join("")}</build></model>` },
     { name: "Metadata/model_settings.config", text: `${head}<config>${settings.join("")}${plateXml.join("")}</config>` },
+    ...(own ? [{ name: "Metadata/project_settings.config", text: own.text }] : []),
   ];
 }

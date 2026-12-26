@@ -105,6 +105,7 @@ dialog::backdrop { background: rgb(23 27 29 / 45%); }
 .plates { background: var(--ground); padding: 18px 24px; } .plates svg { display: block; width: 100%; max-height: 32dvh; stroke: none; } .plates p { margin-top: 12px; font-size: 15px; color: var(--quiet); }
 .check { display: flex; gap: 14px; align-items: center; min-height: 64px; border-bottom: 1px solid var(--line); cursor: pointer; } .check input { width: 24px; height: 24px; margin: 0; accent-color: var(--ink); flex: none; } .check span { flex: 1; } .check b { font-size: 17px; font-weight: 600; } .check small { display: block; font-size: 14px; color: var(--quiet); }
 dialog h2:focus { outline: 0; }
+.own { background: var(--well); border-radius: 12px; padding: 12px 14px; font-size: 14px; display: grid; gap: 8px; } .own .btn { background: var(--paper); } .own .acts { margin: 0; }
 .go { position: sticky; bottom: 0; margin: 0 -16px calc(-16px - env(safe-area-inset-bottom)); padding: 10px 16px calc(16px + env(safe-area-inset-bottom)); background: var(--paper); }
 .alert { color: var(--bad); font-weight: 500; }
 #toast { position: fixed; left: 50%; bottom: calc(92px + env(safe-area-inset-bottom)); transform: translate(-50%, 12px); max-width: calc(100vw - 32px); width: max-content; background: var(--ink); color: #fff; font-weight: 500; padding: 12px 16px; border-radius: 10px; opacity: 0; pointer-events: none; transition: opacity .15s, transform .15s; z-index: 5; }
