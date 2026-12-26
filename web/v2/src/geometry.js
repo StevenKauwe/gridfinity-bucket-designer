@@ -361,67 +361,87 @@ export function buildBin(wasm, bucket, cell) {
 }
 
 /**
- * Glue joint between two pieces of a split bin. The smaller piece carries it:
- * a tab along the inside of each wall and a sloped tongue across the floor. It
- * slides in along the cut. Every underside rises at 45 degrees, so it prints
- * without support, and nothing reaches below the floor into the baseplate.
+ * Glue joint between two pieces of a split bin. The piece with more bed room
+ * carries it: the inner skin of its neighbour's first 10 mm, as one sliding part.
+ *
+ * Seen along the slide, on each side of the bin:
+ *   - a panel stands on the floor against the wall and wedges under the lip;
+ *   - the floor is a thin lap, thickened by a short ramp at the cut;
+ *   - fins below the lap reach down through the foot to the bed. They hold the
+ *     lap up while it prints, so it needs no support, and add glue area.
+ * Next to a wall the lap's underside climbs at 45 degrees, which leaves the
+ * neighbour's wall standing on its own foot. Nothing leaves the bin's outline.
+ *
+ * In the middle of each cell the lap is left out, and a wide, tapered butterfly key is
+ * pressed into the floor from inside the bin to pull the two pieces together.
  */
-export const JOINT = { gap: 0.15, reach: 10, tab: 1.2, root: 4, tongue: 1.5 };
+export const JOINT = {
+  reach: 10, root: 4, panel: 1.6, lap: 1, ramp: 0.8, fin: 1.6, wallFoot: 4,
+  wallGap: 0.05, lipGap: 0.05, slopeGap: 0.04, finGap: 0.15, lapGap: 0.2, endGap: 0.3,
+};
+const PITCH = 7.55; // between fins
+// Butterfly key, half widths. The pocket is shallow over the baseplate ridge,
+// where the floor is 2.25 mm thick, and steps down into the solid feet beside it.
+const KEY = { waist: 6.5, tip: 10, wing: 7, depth: 1.6, deep: 3.4, neck: 1, sink: 0.2, draft: Math.tan(Math.PI / 18) };
 
-/** Solid from a side profile of [along, z] points; `along` runs from the cut into the other piece. */
-function prism(wasm, profile, seam, from, to) {
-  const ccw = profile.reduce((sum, [x, z], i) => {
-    const [u, v] = profile[(i + 1) % profile.length];
-    return sum + x * v - u * z;
-  }, 0) > 0;
-  const solid = wasm.Manifold.extrude(wasm.CrossSection.evenOdd([ccw ? profile : [...profile].reverse()]), to - from);
-  // Local (along, z, across) to drawer axes. Both maps are plain rotations.
-  if (seam.axis === "y") {
-    const up = solid.rotate([90, 0, 90]); // (across, along, z)
-    return seam.dir > 0 ? up.translate([from, seam.at, 0]) : up.rotate([0, 0, 180]).translate([to, seam.at, 0]);
-  }
-  const up = solid.rotate([90, 0, 0]); // (along, -across, z)
-  return seam.dir > 0 ? up.translate([seam.at, to, 0]) : up.rotate([0, 0, 180]).translate([seam.at, from, 0]);
+/**
+ * Butterfly centred on the origin: across along x, wings along y, floor surface at z = 0.
+ * It narrows downward, so pushing it in draws both wings toward the middle.
+ */
+function butterfly(wasm, top, grow, wing, lift) {
+  const slope = (KEY.tip - KEY.waist) / KEY.wing;
+  const { hull, union } = wasm.Manifold;
+  const slab = (dir, rows) => hull(rows.flatMap(([z, from]) => {
+    const half = KEY.waist + grow + z * KEY.draft;
+    return [from, wing].flatMap((s) => [[-half - s * slope, s * dir, z], [half + s * slope, s * dir, z]]);
+  }));
+  const shallow = lift - KEY.depth, deep = lift - KEY.deep, neck = KEY.neck + lift / 2;
+  return union([1, -1].flatMap((dir) => [
+    slab(dir, [[top, -0.01], [shallow, -0.01]]),
+    slab(dir, [[shallow + 0.01, neck], [deep, neck + KEY.deep - KEY.depth]]),
+  ]));
 }
 
+/** A key as printed: wide face on the bed, `marks` small holes to tell sizes apart. */
+export function jointKey(wasm, grow = 0, marks = 1) {
+  const top = -KEY.sink;
+  // The first layers spread on the bed, so the wide face starts slightly smaller.
+  const rim = wasm.Manifold.cube([99, 99, 9], true);
+  const body = wasm.Manifold.union([
+    butterfly(wasm, top, grow, KEY.wing, KEY.sink).subtract(rim.translate([0, 0, top - 0.2 + 4.5])),
+    butterfly(wasm, top, grow - 0.15, KEY.wing - 0.15, KEY.sink),
+  ]);
+  const holes = Array.from({ length: marks }, (_, i) => wasm.Manifold.cylinder(9, 0.6, 0.6, 24, true).translate([(i - (marks - 1) / 2) * 3, 0, 0]));
+  return body.subtract(wasm.Manifold.union(holes)).translate([0, 0, -top]).rotate([180, 0, 0]);
+}
+
+
+/** Solid from a cross section seen along the slide: [across, z], running from s0 to s1 past the cut. */
+function bar(wasm, section, seam, s0, s1) {
+  const solid = wasm.Manifold.extrude(section, s1 - s0);
+  if (seam.axis === "x") return solid.rotate([90, 0, 90]).translate([seam.dir > 0 ? seam.at + s0 : seam.at - s1, 0, 0]);
+  return solid.rotate([90, 0, 0]).translate([0, seam.dir > 0 ? seam.at + s1 : seam.at - s0, 0]);
+}
+
+/** Male and female solids for every stretch of floor that crosses the seam. */
 function joint(wasm, bucket, cell, seam, others) {
-  const { gap, reach, tab, root, tongue } = JOINT;
-  const length = Math.min(reach, seam.room);
+  const J = JOINT;
+  const length = Math.min(J.reach, seam.room);
+  const males = [], females = [], panels = [], keys = [];
+  if (length < 3) return { males, females, panels, keys };
   const lip = bucket.include_lip !== false;
   const height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
-  const top = lip ? height - LIP_H - 1.2 - (LIP_DEPTH - WALL) - gap : height;
-  const start = BASE_H + FILLET + 0.2;
-  const end = Math.min(length, top - start - 1);
+  const slopeZ = height - LIP_H - 1.2 - (LIP_DEPTH - WALL); // where the lip starts to lean in
   const alongX = seam.axis === "x";
-  const tongues = [], grooves = [], tabs = [];
+  const { CrossSection, Manifold } = wasm;
+  const poly = (pts) => {
+    const area = pts.reduce((sum, [x, z], i) => sum + x * pts[(i + 1) % pts.length][1] - z * pts[(i + 1) % pts.length][0], 0);
+    return CrossSection.evenOdd([area > 0 ? pts : [...pts].reverse()]);
+  };
+  const line = Math.round((alongX ? seam.at : -seam.at) / cell);
 
   for (const cells of cellGroups(bucket.cells_xy)) {
-    for (const loop of binOutline(cells, bucket, cell).loops) loop.forEach((c, i) => {
-      const next = loop[(i + 1) % loop.length];
-      if (alongX ? !c.dx : !c.dy) return;
-      const span = alongX ? [c.x, next.x] : [c.y, next.y];
-      const past = Math.max(...span.map((v) => (v - seam.at) * seam.dir));
-      const before = Math.max(...span.map((v) => (seam.at - v) * seam.dir));
-      if (end < 3 || past < end + R + 1 || before < root + R) return;
-      if (Number(bucket.scoop) > 0 && c.dx === 1) return; // the scoop is a big joint face already
-      const wall = alongX ? c.y : c.x, inward = alongX ? c.dx : -c.dy;
-      const strip = (profile, near) => {
-        const ends = [wall + inward * near, wall + inward * (WALL + gap + tab)].sort((p, q) => p - q);
-        return prism(wasm, profile, seam, ...ends);
-      };
-      tabs.push(wasm.Manifold.union([
-        strip([[-root, BASE_H - 0.1], [0, BASE_H - 0.1], [0, top], [-root, top]], WALL / 2),
-        strip([[-0.5, start - 0.5], [end, start + end], [end, top], [-0.5, top]], WALL + gap),
-      ]));
-    });
-
-    // The tongue runs wherever the bin has floor on both sides, clear of the walls and other cuts.
-    if (length < tongue) continue;
-    const ramp = Number(bucket.scoop) > 0 ? Math.max(0, scoopRadius(Number(bucket.scoop), height, lip)) : 0;
-    const underRamp = (y) => ramp && binOutline(cells, bucket, cell).loops.flat().some((c) => c.dx === 1 && y > c.y && y < c.y + WALL + ramp + 2);
-    if (!alongX && underRamp(seam.at)) continue;
     const has = new Set(cells.map(([x, y]) => key(x, y)));
-    const line = Math.round((alongX ? seam.at : -seam.at) / cell);
     const rows = cells.filter(([x, y]) => (alongX ? x === line && has.has(key(x - 1, y)) : y === line && has.has(key(x, y - 1))))
       .map(([x, y]) => (alongX ? -y - 1 : x)).sort((p, q) => p - q);
     const runs = [];
@@ -429,16 +449,86 @@ function joint(wasm, bucket, cell, seam, others) {
       if (runs.length && runs.at(-1)[1] === n && !others.some((v) => Math.abs(v - n * cell) < 1)) runs.at(-1)[1] = n + 1;
       else runs.push([n, n + 1]);
     }
+    // Walls that carry on far enough past the cut on both sides.
+    const walls = [];
+    for (const loop of binOutline(cells, bucket, cell).loops) loop.forEach((c, i) => {
+      const next = loop[(i + 1) % loop.length];
+      if (alongX ? !c.dx : !c.dy) return;
+      const span = alongX ? [c.x, next.x] : [c.y, next.y];
+      const past = Math.max(...span.map((v) => (v - seam.at) * seam.dir));
+      const before = Math.max(...span.map((v) => (seam.at - v) * seam.dir));
+      if (past > length + R + 1 && before > J.root + R) walls.push({ at: alongX ? c.y : c.x, inward: alongX ? c.dx : -c.dy });
+    });
     for (const [from, to] of runs) {
-      const a = from * cell + WALL + Math.max(FILLET, alongX ? ramp : 0) + 1, b = to * cell - WALL - FILLET - 1;
-      if (b - a < 5) continue;
-      const under = 5.1, g = gap * Math.SQRT2;
-      tongues.push(prism(wasm, [[-1, under], [0, under], [tongue, under + tongue], [tongue, BASE_H], [-1, BASE_H]], seam, a, b));
-      grooves.push(prism(wasm, [[-1, under - g], [0, under - g], [tongue + gap, under - g + tongue + gap],
-        [tongue + gap, BASE_H + gap], [-1, BASE_H + gap]], seam, a - gap, b + gap));
+      const wallAt = (edge, inward) => walls.find((w) => w.inward === inward && Math.abs(w.at - edge) < cell / 2 + 1);
+      const ends = [[from * cell, 1], [to * cell, -1]].map(([edge, inward]) => ({ edge, inward, wall: wallAt(edge, inward) }));
+      const foot = WALL + J.wallGap + J.wallFoot; // outer face of the fin beside a wall
+      const finEnds = ends.map(({ edge, inward, wall }) => (wall ? wall.at + inward * foot : edge + inward * (J.reach + 4)));
+      const fins = [[finEnds[0], finEnds[0] + J.fin], [finEnds[1] - J.fin, finEnds[1]]];
+      for (let n = from; n < to; n++) for (const k of [-2, -1, 0, 1, 2]) {
+        const mid = (n + 0.5) * cell + k * PITCH;
+        if (mid - finEnds[0] > J.fin + 4 && finEnds[1] - mid > J.fin + 4) fins.push([mid - J.fin / 2, mid + J.fin / 2]);
+      }
+      // Everything of the neighbour above the joint line, `extra` grown for the female side.
+      const islands = [];
+      if (length >= KEY.wing + 1) for (let n = from; n < to; n++) {
+        const mid = (n + 0.5) * cell, half = 2 * PITCH - J.fin / 2;
+        const flank = fins.filter(([p, q]) => Math.abs(Math.abs((p + q) / 2 - mid) - 2 * PITCH) < 0.01);
+        if (flank.length < 2) continue;
+        for (let i = fins.length - 1; i >= 0; i--) if (Math.abs((fins[i][0] + fins[i][1]) / 2 - mid) < PITCH + 1) fins.splice(i, 1);
+        islands.push([mid, half]);
+        const pocket = butterfly(wasm, 0.5, 0, KEY.wing + J.endGap, 0);
+        keys.push((alongX ? pocket.rotate([0, 0, 90]) : pocket).translate(alongX ? [seam.at, mid, BASE_H] : [mid, seam.at, BASE_H]));
+      }
+      const spared = (parts, shrink) => {
+        if (!islands.length) return parts;
+        const gaps = Manifold.union(islands.map(([mid, half]) => bar(wasm, poly([[mid - half + shrink, -2], [mid + half - shrink, -2], [mid + half - shrink, height + 2], [mid - half + shrink, height + 2]]), seam, -0.02, length + 1)));
+        return parts.map((p) => p.subtract(gaps));
+      };
+      const section = (g, under, up) => {
+        const at = (i, inset) => ends[i].wall.at + ends[i].inward * inset;
+        const side = (i) => {
+          if (!ends[i].wall) return [[finEnds[i] - ends[i].inward * g.fin, up], [finEnds[i] - ends[i].inward * g.fin, under]];
+          const face = WALL + g.wall;
+          const slope = (inset) => BASE_H + WALL + J.wallGap - inset - g.slope * Math.SQRT2;
+          return [[at(i, face), up], [at(i, face), slope(face)], [at(i, foot - g.fin), slope(foot - g.fin)], [at(i, foot - g.fin), under], [at(i, foot + 0.5), under]];
+        };
+        const pts = [...side(0), ...side(1).reverse()];
+        const drop = fins.map(([p, q]) => poly([[p - g.fin, -1], [q + g.fin, -1], [q + g.fin, under + 0.01], [p - g.fin, under + 0.01]]));
+        return [poly(pts), ...drop];
+      };
+      const solidOf = (g, under, s0, s1, up) => spared(section(g, under, up).map((c) => bar(wasm, c, seam, s0, s1)), g.fin > 0 ? g.fin : 0);
+      const under = BASE_H - J.lap, up = height + 1;
+      const tight = { wall: J.wallGap, slope: 0, fin: 0 };
+      const lead = { wall: J.wallGap + 0.25, slope: -0.25, fin: -0.2 };
+      const open = { wall: 0, slope: J.slopeGap, fin: J.finGap };
+      const upMale = lip ? slopeZ - 0.5 : up;
+      // The last millimetre is slimmer, so the joint starts easily.
+      males.push(...solidOf(tight, under, -0.01, length - 1, upMale), ...solidOf(lead, under, length - 1.01, length, upMale));
+      females.push(...solidOf(open, under - J.lapGap, -0.01, length + J.endGap, lip ? slopeZ : up));
+      // The first layers spread on the bed: widen the slots there.
+      for (const [p, q] of fins) females.push(bar(wasm, poly([[p - 0.4, -1], [q + 0.4, -1], [q + 0.4, 0.4], [q + J.finGap, 0.65], [p - J.finGap, 0.65], [p - 0.4, 0.4]]), seam, -0.01, length + J.endGap));
+      // Short ramp under the lap at the cut, in steps of one layer.
+      const [a, b] = [finEnds[0], finEnds[1]];
+      for (let z = 0; z < J.ramp - EPS; z += 0.2) {
+        const s = J.ramp - z;
+        const slab = (drop, lo, hi, len) => bar(wasm, poly([[lo, under - drop - z - 0.2], [hi, under - drop - z - 0.2], [hi, under - drop - z + 0.01], [lo, under - drop - z + 0.01]]), seam, -0.01, len);
+        males.push(...spared([slab(0, a, b, s)], 0));
+        females.push(...spared([slab(J.lapGap, a - J.finGap, b + J.finGap, s)], J.finGap));
+      }
+      for (const { wall, inward } of ends) {
+        if (!wall || slopeZ - BASE_H < 4) continue;
+        const panel = (near, slim) => {
+          const far = WALL + J.wallGap + J.panel - slim;
+          const top = (inset) => (lip ? slopeZ + inset - WALL - (J.lipGap + slim) * Math.SQRT2 : height - slim);
+          return poly([[near, BASE_H], [far, BASE_H], [far, top(far)], [near, top(near)]].map(([x, z]) => [wall.at + inward * x, z]));
+        };
+        const past = Manifold.union([bar(wasm, panel(WALL + J.wallGap, 0), seam, -0.01, length - 1), bar(wasm, panel(WALL + J.wallGap + 0.25, 0.25), seam, length - 1.01, length)]);
+        panels.push(Manifold.union([bar(wasm, panel(WALL / 2, 0), seam, -J.root, 0), past]));
+      }
     }
   }
-  return { tongues, grooves, tabs };
+  return { males, females, panels, keys };
 }
 
 /**
@@ -473,18 +563,21 @@ export function binPieces(wasm, bucket, project) {
       room[k] -= Math.min(JOINT.reach, seam.room);
       const side = Manifold.cube([far, far, far]).translate(
         axis === "x" ? [dir > 0 ? at : at - far, -far / 2, -10] : [-far / 2, dir > 0 ? at : at - far, -10]);
-      const { tongues, grooves, tabs } = joint(wasm, bucket, cell, seam, others);
+      const { males, females, panels, keys } = joint(wasm, bucket, cell, seam, others);
       const earlier = [], next = [];
       for (const solid of rest) {
         let other = solid.intersect(side), carrier = solid.subtract(side);
         if (!other.isEmpty() && !carrier.isEmpty()) {
-          if (tongues.length) {
-            carrier = Manifold.union([carrier, Manifold.union(tongues).intersect(solid)]);
-            other = other.subtract(Manifold.union(grooves));
+          if (males.length) {
+            carrier = Manifold.union([carrier, Manifold.union(males).intersect(other)]);
+            other = other.subtract(Manifold.union(females));
+            if (keys.length) {
+              carrier = carrier.subtract(Manifold.union(keys));
+              other = other.subtract(Manifold.union(keys));
+            }
           }
-          // A tab that would meet something inside the bin, such as a scoop, is left out.
-          const fits = tabs.filter((t) => !t.intersect(carrier).isEmpty() && t.intersect(other).volume() < 0.01);
-          if (fits.length) carrier = Manifold.union([carrier, ...fits]);
+          const own = panels.filter((p) => !p.intersect(carrier).isEmpty() && p.intersect(other).volume() < 0.01);
+          if (own.length) carrier = Manifold.union([carrier, ...own]);
         }
         const [first, second] = later ? [other, carrier] : [carrier, other];
         if (!first.isEmpty()) earlier.push(first);
@@ -556,7 +649,7 @@ export function trackObjects(wasm) {
       target[name] = function (...args) { return keep(original.apply(this, args)); };
     }
   };
-  wrap(wasm.Manifold, ["cube", "cylinder", "extrude", "union"]);
+  wrap(wasm.Manifold, ["cube", "cylinder", "extrude", "union", "hull"]);
   wrap(wasm.CrossSection, ["evenOdd"]);
   wrap(wasm.Manifold.prototype, ["translate", "rotate", "subtract", "intersect", "decompose"]);
   return () => {
