@@ -141,18 +141,18 @@ ${buckets.map((b) => `<li><button class="row" data-act="pick" data-id="${esc(b.i
 
 const isSplit = (project, b) => tooBigForBed(project, b) && !!b.split?.enabled && b.split.strategy === "naive";
 const JOIN_NOTE = {
-  click: "Push the pieces together until they snap. No glue.",
-  butterfly: "Press a key into the floor to pull the pieces tight.",
-  clips: "The floor snaps. Then slide a clip down over each wall.",
+  rails: "Slide the pieces together. The walls hook into each other.",
+  keys: "Slide the pieces together, then push a key onto each wall.",
+  butterfly: "Slide the pieces together, then press a key into the floor.",
   plain: "A straight cut, for tape or glue.",
 };
 const JOIN_LIMIT = {
   room: "A piece fills the bed, so there is no room for this join there. That cut stays plain.",
-  low: "This bin is too low for wall clips. Only the floor snaps.",
+  low: "This bin is too low to join the walls. Only the floor holds.",
 };
 function joinHtml(b) {
   const join = joinOf(b), limit = joinLimit(b, state.project);
-  return `<div class="join"><h3>Join the pieces with</h3>${seg("Join the pieces with", "join", [["click", "Click"], ["butterfly", "Butterfly"], ["clips", "Clips"], ["plain", "None"]], join)}
+  return `<div class="join"><h3>Join the pieces with</h3>${seg("Join the pieces with", "join", [["rails", "Hooks"], ["keys", "Wall keys"], ["butterfly", "Butterfly"], ["plain", "None"]], join)}
 <p class="fine">${limit === "room" ? JOIN_LIMIT.room : JOIN_NOTE[join]}</p>${limit === "low" ? `<p class="fine">${JOIN_LIMIT.low}</p>` : ""}</div>`;
 }
 
@@ -589,7 +589,7 @@ async function openPrint() {
 ${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}<p class="fine">${bambu ? "One project with everything laid out on plates. Joins print solid." : joined ? "For any slicer. Set 100% infill around the joins yourself." : "For any slicer. One file for each piece."}</p>${bambu ? settingsHtml(project.printer) : ""}</div>
 ${pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The baseplate fits your ${bx} × ${by} mm bed in one piece.` : `The baseplate is bigger than your ${bx} × ${by} mm bed, so it prints in ${pieces} pieces.`}</p></div>` : ""}
 <div class="pad">${stops.map((p) => `<p class="alert">${esc(p.text)}</p>`).join("")}${mine.error ? `<p class="alert">${esc(mine.error)}</p>` : ""}
-<div>${row("bins", "Bins", joined ? "Every piece, key and clip" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file", "Open it later to keep editing", mine.file)}</div>
+<div>${row("bins", "Bins", joined ? "Every piece and key" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file", "Open it later to keep editing", mine.file)}</div>
 <div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
     mine.picked = picked;
   };

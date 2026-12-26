@@ -135,14 +135,14 @@ describe("splitting for the print bed", () => {
   for (const join of Object.keys(JOINS)) for (const [name, [cells, extra, count]] of Object.entries(cases)) {
     it(`${join}, ${name}: parts fit the bed, each other and the drawer`, () => {
       const b = split(cells, extra, join);
-      const whole = buildBin(wasm, b, 42)[0], { pieces, keys, clips } = binParts(wasm, b, project);
+      const whole = buildBin(wasm, b, 42)[0], { pieces, loose } = binParts(wasm, b, project);
       expect(pieces).toHaveLength(count);
       for (const p of pieces) {
         expect(p.status()).toBe("NoError");
         expect(Math.max(...size(p).slice(0, 2))).toBeLessThanOrEqual(256);
         expect(floating(p)).toBe(0);
       }
-      const parts = [...pieces, ...keys, ...clips];
+      const parts = [...pieces, ...loose.map((l) => l.solid)];
       for (let i = 0; i < parts.length; i++) for (let j = 0; j < i; j++) expect(overlap(parts[i], parts[j])).toBeLessThan(0.01);
       // The outside, and so the baseplate and stacking, stay as they were.
       // Holes right beside a cut are left out, so compare with a bin that has none.
@@ -155,29 +155,30 @@ describe("splitting for the print bed", () => {
     }, 60_000);
   }
 
-  it("each join holds against a pull, and a plain cut does not", () => {
-    const pull = (join) => {
-      const { pieces: [big, small], keys, clips } = binParts(wasm, split(rect(0, 0, 2, 7), {}, join), project);
-      return overlap(big, union([small, ...keys, ...clips]).translate([0, -0.5, 0])) + overlap(small, union([big, ...keys, ...clips]).translate([0, 0.5, 0]));
-    };
-    expect(pull("plain")).toBe(0);
-    for (const join of ["butterfly", "click", "clips"]) expect(pull(join)).toBeGreaterThan(5);
-  });
-
-  it("a butterfly bin slides together freely; the others only touch where they snap", () => {
-    for (const [join, most] of [["butterfly", 0.01], ["click", 60], ["clips", 40]]) {
-      const [big, small] = binPieces(wasm, split(rect(0, 0, 2, 7), {}, join), project);
-      for (let d = 0; d <= 12; d += 1) expect(overlap(big, small.translate([0, -d, 0]))).toBeLessThan(most);
+  it("every join slides straight together, and then blocks the ways it says it does", () => {
+    for (const [join, pulls] of [["rails", false], ["keys", true], ["butterfly", true]]) {
+      const { pieces: [big, small], loose } = binParts(wasm, split(rect(0, 0, 2, 7), {}, join), project);
+      for (let d = 0; d <= 12; d += 1) expect(overlap(big, small.translate([0, -d, 0]))).toBeLessThan(0.01);
+      const moved = (v) => overlap(big, union([small, ...loose.map((l) => l.solid)]).translate(v));
+      if (pulls) expect(moved([0, -0.5, 0])).toBeGreaterThan(5); // hooks alone hold a pull by friction
+      for (const v of [[0, 0, 0.8], [0, 0, -0.8], [0.5, 0, 0], [-0.5, 0, 0]]) expect(moved(v)).toBeGreaterThan(5);
     }
   });
 
+  it("hooks keep a wall from peeling inward or outward", () => {
+    const [big, small] = binPieces(wasm, split(rect(0, 0, 2, 7), {}, "rails"), project);
+    // One wall alone, above the floor.
+    const wall = wasm.Manifold.cube([8, 400, 23]).translate([0, -400, 9]);
+    for (const x of [0.6, -0.6]) expect(overlap(big, small.intersect(wall).translate([x, 0, 0]))).toBeGreaterThan(5);
+  });
+
   it("says when a join has to be left out", () => {
-    expect(joinLimit(split(rect(0, 0, 5, 7), {}, "click"), project)).toBe(null);
-    expect(joinLimit(split(rect(0, 0, 2, 12), {}, "click"), project)).toBe("room");
+    expect(joinLimit(split(rect(0, 0, 5, 7), {}, "rails"), project)).toBe(null);
+    expect(joinLimit(split(rect(0, 0, 2, 12), {}, "rails"), project)).toBe("room");
     expect(joinLimit(split(rect(0, 0, 2, 12), {}, "plain"), project)).toBe(null);
-    for (const height_mm of [28, 35, 42]) {
-      const b = split(rect(0, 0, 2, 7), { height_mm }, "clips");
-      expect(joinLimit(b, project)).toBe(binParts(wasm, b, project).clips.length ? null : "low");
+    for (const height_mm of [14, 21, 28, 42]) {
+      const b = split(rect(0, 0, 2, 7), { height_mm }, "keys");
+      expect(joinLimit(b, project)).toBe(binParts(wasm, b, project).loose.length ? null : "low");
     }
   });
 });
@@ -214,11 +215,11 @@ describe("Bambu Studio projects", () => {
     const b = bin(rect(0, 0, 2, 7), { name: "A <b>" });
     b.split = { ...b.split, join: "butterfly" };
     const objects = [...projectObjects(wasm, b.name, binParts(wasm, b, project)), { ...plateObject(wasm, 2, 2, 42), count: 2 }];
-    expect(objects.map((o) => [o.count ?? 1, o.zones?.length ?? 0])).toEqual([[1, 1], [1, 1], [2, 0], [2, 0]]);
+    expect(objects.map((o) => [o.count ?? 1, o.zones?.length ?? 0])).toEqual([[1, 3], [1, 3], [2, 0], [2, 0]]); // floor and both walls
     const files = Object.fromEntries(bambuFiles(objects, project.printer).map((f) => [f.name, f.text]));
     const settings = files["Metadata/model_settings.config"], model = files["3D/3dmodel.model"];
-    expect(settings.match(/subtype="modifier_part"/g)).toHaveLength(2);
-    expect(settings.match(/key="sparse_infill_density" value="100%"/g)).toHaveLength(2);
+    expect(settings.match(/subtype="modifier_part"/g)).toHaveLength(6);
+    expect(settings.match(/key="sparse_infill_density" value="100%"/g)).toHaveLength(6);
     expect(settings.match(/key="wall_loops" value="4"/g)).toHaveLength(1);
     expect(settings).not.toContain("<b>");
     expect(model.match(/<item /g)).toHaveLength(6);
@@ -241,7 +242,7 @@ it("frees what each job builds", async () => {
   let solids;
   const job = () => {
     solids = binPieces(own, bin(L, { magnet_holes: true, scoop: 1 }), project);
-    for (const join of ["butterfly", "clips"]) {
+    for (const join of ["butterfly", "keys"]) {
       const b = bin(rect(0, 0, 2, 7));
       projectObjects(own, "bin", binParts(own, { ...b, split: { ...b.split, join } }, project));
     }
