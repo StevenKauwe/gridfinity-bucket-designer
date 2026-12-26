@@ -1,7 +1,7 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "../src/models.js";
 import { BIN_GAP } from "./src/bins.js";
-import { MIN_HEIGHT } from "./src/geometry.js";
-import { baseplateStl, binStls, previewBin, previewPlate } from "./src/engine.js";
+import { MIN_HEIGHT, joinLimit, joinOf } from "./src/geometry.js";
+import { baseplateStl, binObjects, binStls, plateObject, previewBin, previewPlate } from "./src/engine.js";
 import { FRAME, esc, miniShape, planSvg, roundPath } from "./src/plan.js";
 import {
   MAX_HEIGHT, UNIT, addBin, binAt, cellsFree, copyBin, describeShape, eraseCell, exampleProject,
@@ -11,7 +11,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const STORE = "gridfinity-v2";
-const HOT = 0xff6b1a, GREY = 0xc9d1d4, DARK = 0x353e42;
+const HOT = 0xff6b1a, GREY = 0xc9d1d4, DARK = 0x353e42, KEY = 0x1f7a8c;
 const desk = matchMedia("(min-width: 1000px)");
 
 const state = { project: load(), selected: null, tool: "draw", view: "plan", scope: "drawer", undo: [], redo: [], zoom: null };
@@ -139,6 +139,23 @@ ${problems.map((p) => `<li><button class="row issue" data-act="pick" data-id="${
 ${buckets.map((b) => `<li><button class="row" data-act="pick" data-id="${esc(b.id)}" aria-pressed="${b.id === state.selected}">${miniShape(b)}<span>${esc(b.name)}</span><small>${describeShape(b)}, ${units(b.height_mm)}</small></button></li>`).join("")}</ul>`;
 }
 
+const isSplit = (project, b) => tooBigForBed(project, b) && !!b.split?.enabled && b.split.strategy === "naive";
+const JOIN_NOTE = {
+  click: "Push the pieces together until they snap. No glue.",
+  butterfly: "Press a key into the floor to pull the pieces tight.",
+  clips: "The floor snaps. Then slide a clip down over each wall.",
+  plain: "A straight cut, for tape or glue.",
+};
+const JOIN_LIMIT = {
+  room: "A piece fills the bed, so there is no room for this join there. That cut stays plain.",
+  low: "This bin is too low for wall clips. Only the floor snaps.",
+};
+function joinHtml(b) {
+  const join = joinOf(b), limit = joinLimit(b, state.project);
+  return `<div class="join"><h3>Join the pieces with</h3>${seg("Join the pieces with", "join", [["click", "Click"], ["butterfly", "Butterfly"], ["clips", "Clips"], ["plain", "None"]], join)}
+<p class="fine">${limit === "room" ? JOIN_LIMIT.room : JOIN_NOTE[join]}</p>${limit === "low" ? `<p class="fine">${JOIN_LIMIT.low}</p>` : ""}</div>`;
+}
+
 function inspectHtml(b, problems) {
   if (!b) return `<div class="empty"><h2>No bin selected</h2><p>Click a bin to change its size, or drag across empty cells to add one.</p></div>`;
   const cell = state.project.grid.cell_mm, { w, d } = b.base_cells, body = b.body_mm;
@@ -157,11 +174,11 @@ function inspectHtml(b, problems) {
 ${toggle("Stacking lip", "lip", b.include_lip !== false)}${toggle("Magnet holes", "magnet", b.magnet_holes, "For 6 × 2 mm magnets")}${toggle("Screw holes", "screw", b.screw_holes, "For M3 screws")}
 ${holes ? toggle("Holes in outer corners only", "corners", b.only_corners_holes) : ""}${toggle("Scoop", "scoop", b.scoop > 0, "A curved front, to slide small parts out")}
 ${spare ? toggle("Reach the drawer edge", "reach", isReaching(state.project, b), `Widens the bin to use the ${spare} mm gap`) : ""}
-${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split", b.split?.enabled && b.split.strategy === "naive") : ""}
+${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split", isSplit(state.project, b)) : ""}${isSplit(state.project, b) ? joinHtml(b) : ""}
 <details><summary>Exact size${icon("down")}</summary><div class="fields two">${num("Bin height", "height", b.height_mm)}${b.scoop > 0 ? num("Scoop size", "scoop", b.scoop * 100, "%") : ""}
 ${num("From left", "body.x", body.x)}${num("From back", "body.y", body.y)}${num("Outside width", "body.w", body.w)}${num("Outside depth", "body.d", body.d)}</div></details>
 <div class="acts">${[["turn", "Turn"], ["copy", "Copy"], ["del", "Delete"]].map(([a, t]) => `<button class="btn" data-act="${a}">${icon(a)}${t}</button>`).join("")}</div>
-<button class="btn wide" style="margin:8px 0 12px" data-act="stl">Save this bin (STL)</button>`;
+<div class="acts" style="margin-bottom:12px"><button class="btn" data-act="bambu">Save for Bambu Studio</button><button class="btn" data-act="stl">Save STL</button></div>`;
 }
 
 const HINT = {
@@ -392,7 +409,7 @@ const meshes = new Map();
 
 function meshFor(b) {
   const { grid, printer } = state.project;
-  const key = JSON.stringify([b.cells_xy, b.base_cells, b.body_mm, b.height_mm, b.include_lip, b.magnet_holes, b.screw_holes, b.only_corners_holes, b.scoop, b.split?.enabled, b.split?.strategy, grid.cell_mm, printer.bed_x_mm, printer.bed_y_mm]);
+  const key = JSON.stringify([b.cells_xy, b.base_cells, b.body_mm, b.height_mm, b.include_lip, b.magnet_holes, b.screw_holes, b.only_corners_holes, b.scoop, b.split?.enabled, b.split?.strategy, joinOf(b), grid.cell_mm, printer.bed_x_mm, printer.bed_y_mm]);
   if (!meshes.has(key)) {
     if (meshes.size > 150) meshes.delete(meshes.keys().next().value);
     meshes.set(key, previewBin(b, state.project).catch((error) => { meshes.delete(key); throw error; }));
@@ -429,7 +446,7 @@ async function draw3d() {
     if (inMini && !solo) return;
     const list = solo ? [b] : state.project.buckets;
     const parts = await Promise.all(list.map(meshFor));
-    const items = parts.flatMap((ps, i) => ps.map((positions) => ({ id: list[i].id, positions, color: list[i].id === state.selected ? HOT : GREY })));
+    const items = parts.flatMap((ps, i) => ps.map(({ positions, loose }) => ({ id: list[i].id, positions, color: loose ? KEY : list[i].id === state.selected ? HOT : GREY })));
     if (!solo) { const p = await plate(); if (p.length) items.push({ id: "plate", positions: p, color: DARK }); }
     if (!current()) return;
     const viewer = inMini ? (mini ??= new Viewer($("mini3d")))
@@ -471,7 +488,7 @@ async function binFiles(bins, project) {
     let stem = fileName(bins[i].name);
     for (let n = 2; used.has(stem); n++) stem = `${fileName(bins[i].name)}-${n}`;
     used.add(stem);
-    return parts.map((bytes, k) => ({ name: parts.length > 1 ? `${stem}-part-${k + 1}.stl` : `${stem}.stl`, bytes }));
+    return parts.map(({ label, bytes }) => ({ name: `${stem}${label}.stl`, bytes }));
   });
 }
 
@@ -485,13 +502,29 @@ async function plateFiles(project) {
   return files;
 }
 
+/** One Bambu Studio project with every object on as few plates as they need. */
+async function bambuProject(objects, project) {
+  const [{ default: JSZip }, { bambuFiles }] = await Promise.all([import("jszip"), import("./src/bambu.js")]);
+  const z = new JSZip();
+  for (const f of bambuFiles(objects, project.printer)) z.file(f.name, f.text);
+  return z.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 4 } });
+}
+
+async function saveBambu() {
+  const b = structuredClone(bin()), project = structuredClone(state.project), name = `${fileName(b.name)}.3mf`;
+  try {
+    download(await bambuProject(await binObjects(b, project), project), name, "model/3mf");
+    toast(`Saved ${name}`);
+  } catch (error) { console.error(error); toast(`Couldn't make that file. ${error.message}`); }
+}
+
 async function saveBin() {
   const b = structuredClone(bin()), project = structuredClone(state.project);
   try {
     const files = await binFiles([b], project);
     if (files.length === 1) download(files[0].bytes, files[0].name, "model/stl");
     else await zip(files, `${fileName(b.name)}.zip`);
-    toast(files.length === 1 ? `Saved ${files[0].name}` : `Saved ${b.name} in ${files.length} pieces`);
+    toast(files.length === 1 ? `Saved ${files[0].name}` : `Saved ${b.name} as ${files.length} files`);
   } catch (error) { console.error(error); toast(`Couldn't make that file. ${error.message}`); }
 }
 
@@ -511,31 +544,52 @@ function plateSvg({ xs, ys }) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Baseplate in ${xs.length * ys.length} pieces">${out}</svg>`;
 }
 
+async function plateObjects(project) {
+  const { xs, ys } = plateSpans(project), sizes = new Map();
+  for (const d of ys) for (const w of xs) sizes.set(`${w}x${d}`, { w, d, count: (sizes.get(`${w}x${d}`)?.count || 0) + 1 });
+  return Promise.all([...sizes.values()].map(async ({ w, d, count }) => ({ ...await plateObject(w, d, project.grid.cell_mm), count })));
+}
+
 let job = null;
 async function openPrint() {
   const project = structuredClone(state.project), spans = plateSpans(project), pieces = spans.xs.length * spans.ys.length;
-  const mine = job = { project, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: true } };
+  // Joins need the stronger zones that only a Bambu Studio project can carry.
+  const joined = project.buckets.some((b) => isSplit(project, b) && joinOf(b) !== "plain");
+  const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: !joined } };
   const { bed_x_mm: bx, bed_y_mm: by } = project.printer;
   const stops = findProblems(project).filter((p) => p.stop);
+  const count = (list) => list.reduce((sum, o) => sum + (o.count ?? 1), 0);
   const show = () => {
     if (job !== mine) return;
-    const row = (key, title, note, files, off) => `<label class="check"><input type="checkbox" data-want="${key}"${mine.want[key] ? " checked" : ""}${off ? " disabled" : ""}><span><b>${title}</b><small>${note}</small></span><b>${off ? 0 : files ? files.length : "…"}</b></label>`;
-    const picked = [mine.want.bins && mine.bins, mine.want.plate && mine.plate, mine.want.file && mine.file].filter(Boolean).flat();
-    const ready = mine.bins && mine.plate;
-    fill($("print"), `<div class="pad"><div class="head"><h2 id="printTitle" tabindex="-1" autofocus style="font-size:22px">Print files</h2>${iconBtn("close", "dismiss", "Close")}</div></div>
+    const bambu = mine.format === "bambu", { bins, plate } = mine.made[mine.format] ?? {};
+    const row = (key, title, note, files, off) => `<label class="check"><input type="checkbox" data-want="${key}"${mine.want[key] ? " checked" : ""}${off ? " disabled" : ""}><span><b>${title}</b><small>${note}</small></span><b>${off ? 0 : files ? count(files) : "…"}</b></label>`;
+    const parts = [mine.want.bins && bins, mine.want.plate && plate].filter(Boolean).flat();
+    const picked = [...(bambu ? (parts.length ? [{ name: `${fileName(project.name)}.3mf`, objects: parts }] : []) : parts), ...(mine.want.file ? mine.file : [])];
+    const ready = bins && plate;
+    fill($("print"), `<div class="pad"><div class="head"><h2 id="printTitle" tabindex="-1" autofocus style="font-size:22px">Print files</h2>${iconBtn("close", "dismiss", "Close")}</div>
+${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}<p class="fine">${bambu ? "One project with everything laid out on plates. Joins print solid." : joined ? "For any slicer. Set 100% infill around the joins yourself." : "For any slicer. One file for each piece."}</p></div>
 ${pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The baseplate fits your ${bx} × ${by} mm bed in one piece.` : `The baseplate is bigger than your ${bx} × ${by} mm bed, so it prints in ${pieces} pieces.`}</p></div>` : ""}
 <div class="pad">${stops.map((p) => `<p class="alert">${esc(p.text)}</p>`).join("")}${mine.error ? `<p class="alert">${esc(mine.error)}</p>` : ""}
-<div>${row("bins", "Bins", "One STL for each piece", mine.bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", mine.plate, !pieces)}${row("file", "Project file", "Open it later to keep editing", mine.file)}</div>
-<div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length ? "" : " disabled"}>${ready ? `Download ${picked.length} ${picked.length === 1 ? "file" : "files (.zip)"}` : "Preparing files…"}</button></div></div>`);
+<div>${row("bins", "Bins", joined ? "Every piece, key and clip" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file", "Open it later to keep editing", mine.file)}</div>
+<div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
     mine.picked = picked;
   };
   mine.show = show;
   mine.file = [{ name: `${fileName(project.name)}.json`, bytes: JSON.stringify(project, null, 2) }];
+  mine.load = async () => {
+    const { format } = mine;
+    if (mine.made[format]) return;
+    mine.error = "";
+    try {
+      const [bins, plate] = await Promise.all(format === "stl" ? [binFiles(project.buckets, project), plateFiles(project)]
+        : [Promise.all(project.buckets.map((b) => binObjects(b, project))).then((all) => all.flat()), plateObjects(project)]);
+      mine.made[format] = { bins, plate };
+    } catch (error) { console.error(error); mine.error = `Couldn't make the files. ${error.message}`; }
+    show();
+  };
   show();
   $("print").showModal();
-  try { [mine.bins, mine.plate] = await Promise.all([binFiles(project.buckets, project), plateFiles(project)]); }
-  catch (error) { console.error(error); mine.error = `Couldn't make the files. ${error.message}`; }
-  show();
+  await mine.load();
 }
 
 function openMenu() {
@@ -596,7 +650,10 @@ const actions = {
   scoop: () => edit(() => { bin().scoop = bin().scoop > 0 ? 0 : 1; }),
   reach: () => edit((p) => { bin().reach = !isReaching(p, bin()); refit(p, bin()); }),
   split: () => edit(() => { const on = !(bin().split?.enabled && bin().split.strategy === "naive"); bin().split = { ...bin().split, enabled: on, strategy: on ? "naive" : "auto", parts: [] }; }),
+  join: (e) => edit(() => { bin().split = { ...bin().split, join: e.dataset.v }; }),
   stl: saveBin,
+  bambu: saveBambu,
+  format: (e) => { job.format = e.dataset.v; job.want.file = job.format === "stl"; job.show(); job.load(); },
   open: () => $("file").click(),
   save: () => { download(JSON.stringify(state.project, null, 2), `${fileName(state.project.name)}.json`, "application/json"); $("menu").close(); },
   new: () => replaceProject({ ...blank(), printer: { ...state.project.printer } }, "New drawer. Undo brings the last one back."),
@@ -605,8 +662,9 @@ const actions = {
     const { picked, project } = job;
     e.disabled = true;
     try {
-      if (picked.length === 1) download(picked[0].bytes, picked[0].name, picked[0].name.endsWith("json") ? "application/json" : "model/stl");
-      else await zip(picked, `${fileName(project.name)}.zip`);
+      const files = await Promise.all(picked.map(async (f) => (f.objects ? { name: f.name, bytes: await bambuProject(f.objects, project) } : f)));
+      if (files.length === 1) download(files[0].bytes, files[0].name, files[0].name.endsWith("json") ? "application/json" : files[0].name.endsWith("3mf") ? "model/3mf" : "model/stl");
+      else await zip(files, `${fileName(project.name)}.zip`);
       $("print").close();
       toast("Download started.");
     } catch (error) { console.error(error); e.disabled = false; toast("The download failed. Check your connection and try again."); }

@@ -458,7 +458,7 @@ function join(wasm, bucket, cell, seam, others, style, whole) {
   if (!style || length < J.reach - 0.01) return out;
   const lip = bucket.include_lip !== false;
   const height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
-  const slopeZ = lip ? height - LIP_H - 1.2 - (LIP_DEPTH - WALL) : height; // where the lip starts to lean in
+  const slopeZ = lipStart(height, lip);
   const alongX = seam.axis === "x";
   const ramp = Number(bucket.scoop) > 0 ? Math.max(0, scoopRadius(Number(bucket.scoop), height, lip)) : 0;
   const line = Math.round((alongX ? seam.at : -seam.at) / cell);
@@ -595,7 +595,6 @@ function join(wasm, bucket, cell, seam, others, style, whole) {
             // The far face leans back, so a pull draws the panel tip toward the wall.
             const deep = 0.5, back = (i, s) => s + (i - T - deep) * LEAN;
             const row = (d, s) => [[T - 0.35, z0 - 0.35], [T, z0], [T + d, z0 + d], [T + d, z1], [T - 0.35, z1]].map(([i, z]) => [inset(i), s(i), z]);
-            
             out.posts.push(hull([...row(0.05, () => 5.7), ...row(deep, () => 6.9), ...row(deep, (i) => back(i, 7.9))]));
             const hole = [[T - 0.45, z0 - 0.5], [T + 0.05, z0 - 0.5], [T + 0.65, z0 + 0.1], [T + 0.65, height + 1], [T - 0.45, height + 1]];
             ahead = ahead.subtract(hull(hole.flatMap(([i, z]) => [[inset(i), 5.5, z], [inset(i), back(i, 8), z]])))
@@ -613,7 +612,6 @@ function join(wasm, bucket, cell, seam, others, style, whole) {
             .flatMap(([z, i]) => [-1, 1].map((d) => [inset(i), d * (side(z) + extra), z])));
           const cut = hull([[T, z0], [full + 0.1, z0 + full + 0.1 - T], [full + 0.1, z0 - 1], [T, z0 - 1]].flatMap(([i, z]) => [[inset(i), -9, z], [inset(i), 9, z]]));
           const post = Manifold.union([block(T - 0.35, full, 0), block(T + room, full, over)]).subtract(cut);
-          
           out.clipPosts.push(post);
           const seat = wallClip(wasm).rotate([90, 0, 0]); // along x, up z, thickness toward -y
           const placed = alongX
@@ -640,6 +638,30 @@ function splitRanges(bucket, project) {
   };
 }
 
+/** Which piece carries the join at each cut, and how much bed room it has left for it. */
+function planSeams(spans, bed) {
+  // Room left on the bed beside each piece, less 1 mm, shared if it carries two joins.
+  const room = spans.map(([, , , size]) => bed - size - 1);
+  return spans.slice(1).map((_, i) => {
+    const later = room[i + 1] >= room[i], k = later ? i + 1 : i;
+    const seam = { later, room: Math.max(0, room[k]) };
+    room[k] -= Math.min(JOIN.reach, seam.room);
+    return seam;
+  });
+}
+
+const lipStart = (height, lip) => (lip ? height - LIP_H - 1.2 - (LIP_DEPTH - WALL) : height); // where the lip starts to lean in
+
+/** Why a split bin cannot get all of the join it asks for: "room", "low" or null. */
+export function joinLimit(bucket, project) {
+  const ranges = splitRanges(bucket, project), style = JOINS[joinOf(bucket)];
+  if (!ranges || !style) return null;
+  const { bed_x_mm: bedX, bed_y_mm: bedY } = project.printer;
+  if ([...planSeams(ranges.xs, bedX), ...planSeams(ranges.ys, bedY)].some((s) => s.room < JOIN.reach - 0.01)) return "room";
+  const height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
+  return style.clips && lipStart(height, bucket.include_lip !== false) - CLIP_TRAVEL < BASE_H + FILLET + 0.2 ? "low" : null;
+}
+
 /**
  * Printable parts of a bin, all at their place in the drawer. An oversized bin is
  * cut on cell lines into pieces that share one open interior.
@@ -660,17 +682,14 @@ export function binParts(wasm, bucket, project) {
   const far = 1e4, keys = [], clips = [], regions = [];
 
   const cutAlong = (parts, axis, spans, bed, others) => {
-    // Room left on the bed beside each piece, less 1 mm, shared if it carries two joins.
-    const room = spans.map(([, , , size]) => bed - size - 1);
+    const seams = planSeams(spans, bed);
     let done = [], rest = parts;
     for (let i = 1; i < spans.length; i++) {
-      const later = room[i] >= room[i - 1];
-      const k = later ? i : i - 1;
+      const { later, room } = seams[i - 1];
       const at = axis === "x" ? spans[i][2] : -spans[i][2];
       // `dir` points from the piece that carries the join into its neighbour.
       const dir = (axis === "x" ? 1 : -1) * (later ? -1 : 1);
-      const seam = { axis, at, dir, room: Math.max(0, room[k]) };
-      room[k] -= Math.min(JOIN.reach, seam.room);
+      const seam = { axis, at, dir, room };
       const side = Manifold.cube([far, far, far]).translate(
         axis === "x" ? [dir > 0 ? at : at - far, -far / 2, -10] : [-far / 2, dir > 0 ? at : at - far, -10]);
       const j = join(wasm, bucket, cell, seam, others, style, solids);
@@ -745,6 +764,12 @@ export function projectObjects(wasm, name, { pieces, keys, clips, regions }) {
   if (keys.length) loose("key", joinKey(wasm), keys.length);
   if (clips.length) loose("clip", wallClip(wasm), clips.length);
   return out;
+}
+
+/** The same for one baseplate piece. */
+export function plateObject(wasm, w, d, cell) {
+  const plate = buildBaseplate(wasm, w, d, cell).translate([(-w * cell) / 2, (-d * cell) / 2, 0]);
+  return { name: `Baseplate ${w} by ${d}`, size: [w * cell, d * cell], mesh: flatMesh(plate) };
 }
 
 /** Plain open baseplate, w by d cells, with its corner at the origin. */

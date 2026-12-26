@@ -90,6 +90,7 @@ h2 { font-size: 18px; font-weight: 700; }
 .switch i { width: 46px; height: 28px; flex: none; border-radius: 14px; background: #7f8c91; padding: 3px; transition: background .15s; } .switch i::before { content: ""; display: block; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .switch[aria-checked="true"] i { background: var(--ink); } .switch[aria-checked="true"] i::before { transform: translateX(18px); }
 details { border-top: 1px solid var(--line); margin-top: 6px; padding: 4px 0 8px; } summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; font-weight: 500; cursor: pointer; list-style: none; border-radius: 8px; } summary::-webkit-details-marker { display: none; } summary svg { width: 20px; } details[open] summary svg { transform: rotate(180deg); }
+.join { margin: 4px 0 12px; } .join h3 { font-size: 15px; font-weight: 500; margin: 0 0 6px; } .join .seg button { padding: 0 6px; } .join .fine { margin-top: 6px; }
 .acts { display: flex; gap: 8px; margin-top: 8px; } .acts .btn { flex: 1; padding: 0 8px; }
 .wide { width: 100%; }
 #mini3d { position: relative; height: 230px; border-radius: 12px; background: var(--ground); overflow: hidden; margin: 6px 0 4px; } #mini3d canvas { display: block; touch-action: none; }

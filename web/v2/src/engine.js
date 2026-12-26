@@ -30,5 +30,7 @@ function run(job, args) {
 
 export const previewBin = (bucket, project) => run("preview", { bucket, project });
 export const binStls = (bucket, project) => run("bin", { bucket, project });
+export const binObjects = (bucket, project) => run("binObjects", { bucket, project });
+export const plateObject = async (w, d, cell) => (await run("plateObjects", { w, d, cell }))[0];
 export const baseplateStl = async (w, d, cell) => (await run("baseplate", { w, d, cell }))[0];
 export const previewPlate = async (w, d, cell) => (await run("plate", { w, d, cell }))[0];

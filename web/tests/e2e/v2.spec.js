@@ -89,6 +89,31 @@ function common() {
     expect(names).toContain("workshop-drawer.json");
   });
 
+  test("a split bin offers joins and saves a Bambu Studio project", async ({ page }) => {
+    const big = { drawer: { width_mm: 100, depth_mm: 300, height_mm: 80 }, grid: { cell_mm: 42, clearance_mm: 0.25 }, printer: { bed_x_mm: 256, bed_y_mm: 256, bed_z_mm: 256 }, name: "Long", buckets: [
+      { id: "a", name: "Pens", base_cells: { x: 0, y: 0, w: 1, d: 7 }, body_mm: { x: 0.1, y: 0.1, w: 41.8, d: 293.8 }, height_mm: 42, split: { enabled: true, strategy: "naive", parts: [] } }] };
+    await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(big)) });
+    await page.locator('[data-act="pick"][data-id="a"]:visible').click();
+    const join = (v) => page.locator(`[data-act="join"][data-v="${v}"]`);
+    await expect(join("click")).toHaveAttribute("aria-pressed", "true");
+    await join("butterfly").click();
+    expect((await project(page)).buckets[0].split.join).toBe("butterfly");
+    await page.reload();
+    expect((await project(page)).buckets[0].split.join).toBe("butterfly");
+    await page.locator('[data-act="pick"][data-id="a"]:visible').click();
+    const stl = await saved(page, () => page.locator('[data-act="stl"]').click());
+    expect(Object.keys((await JSZip.loadAsync(stl.bytes)).files).sort()).toEqual(["pens-key-print-1.stl", "pens-part-1.stl", "pens-part-2.stl"]);
+    const one = await saved(page, () => page.locator('[data-act="bambu"]').click());
+    expect(one.name).toBe("pens.3mf");
+    await page.locator('[data-act="print"]:visible').click();
+    const button = page.locator('[data-act="download"]');
+    await expect(button).toHaveText("Download long.3mf");
+    const all = await saved(page, () => button.click());
+    const settings = await (await JSZip.loadAsync(all.bytes)).file("Metadata/model_settings.config").async("string");
+    expect(settings).toContain("modifier_part");
+    expect(settings).toContain("Baseplate");
+  });
+
   test("shows the drawer in 3D and has no sideways scroll", async ({ page }) => {
     await page.locator('[data-act="example"]:visible').click();
     await page.locator('[data-act="view"][data-v="3d"]:visible').click();
