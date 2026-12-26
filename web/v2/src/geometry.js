@@ -388,8 +388,9 @@ const ROD = { waist: 2.6, bulge: 3.9, apart: 12.6 };
 const BUTTERFLY = { waist: 2.8, tip: 5.8, wing: 7.5, deep: 4.2, room: 0.5, sink: 0.2, slope: Math.tan(Math.PI / 30) };
 // The rail stands `deep` on a wall that is `wall` thick beside it. Seen from above it grows
 // from `root` to `root + flare` half width at its face, and by `slope` for each mm down.
-// The key leaves `gap` over its face, where the back of the key prints as a bridge.
-const RAIL = { wall: 1.25, deep: 1.2, root: 3, flare: 1, slope: 0.02, gap: 0.25, back: 0.8, side: 1.8, off: 0.1, cover: 0.3, shortest: 5 };
+// The key leaves `gap` over its face, where the back of the key prints as a bridge. Its long
+// sides are blunt for `edge` at the wall, then ramp in at 45 degrees so nothing catches.
+const RAIL = { wall: 1.25, deep: 1.2, root: 3, flare: 1, slope: 0.02, gap: 0.25, back: 0.8, side: 2.9, edge: 0.4, off: 0.1, cover: 0.3, shortest: 5 };
 const REGION = 13; // reach of the solid zone on both sides of a cut
 
 const polygon = (wasm, pts) => {
@@ -401,6 +402,9 @@ const polygon = (wasm, pts) => {
 const railTop = (height, lip) => (lip ? lipStart(height, lip) : height - 1);
 const railHalf = (height, lip) => RAIL.root + RAIL.flare + RAIL.slope * (railTop(height, lip) - BASE_H) + 0.3 + RAIL.side;
 
+// A wall key from above, as [across the cut, away from the wall].
+const rampOutline = (out, thick) => [[-out, 0], [out, 0], [out, RAIL.edge], [out - thick + RAIL.edge, thick], [thick - RAIL.edge - out, thick], [-out, RAIL.edge]];
+
 /**
  * Key for a whole wall as printed: the side toward the wall on the bed, across the cut in
  * x, up the wall in y. It slides down over the rail from above and stands on the floor.
@@ -410,16 +414,21 @@ export function wallKey(wasm, { height, lip }, fit = FIT.rail, marks = 0) {
   const { Manifold } = wasm, { root, flare, slope, gap, back, off, cover } = RAIL;
   const top = railTop(height, lip) - BASE_H, start = height - LIP_H - BASE_H, out = railHalf(height, lip), low = 0.05;
   const face = RAIL.deep + gap - off, thick = face + back, seat = RAIL.wall + off; // heights over the bed
-  // Outline from the side as [height over the bed, up the wall], a hair inside the bin's lip.
+  // Outlines from the side as [height over the bed, up the wall], a hair inside the bin's lip.
+  const lipIn = LIP_DEPTH - 0.1 - seat;
   const rim = lip
-    ? [[0, start + 2.9], [1.8 - seat, start + 2.4], [1.8 - seat, start + 0.65], [LIP_DEPTH - 0.1 - seat, start - 0.05], [LIP_DEPTH - 0.1 - seat, start - 1.2], [thick, start - 1.2 - (thick + seat - LIP_DEPTH + 0.1)]]
-    : [[0, height - BASE_H - 0.1], [thick - 0.3, height - BASE_H - 0.1], [thick, height - BASE_H - 0.4]];
+    ? [[0, start - 0.05], [lipIn, start - 0.05], [lipIn, start - 1.2], [thick, start - 1.2 - (thick - lipIn)]]
+    : [[0, height - BASE_H - 0.1], [thick - 0.5, height - BASE_H - 0.1], [thick, height - BASE_H - 0.6]];
   const across = (pts) => Manifold.extrude(polygon(wasm, pts), 2 * out).translate([0, 0, -out]).transform([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1]);
   const inner = (y, z) => root + fit + (flare * Math.max(0, z + off)) / RAIL.deep + slope * (top - y);
   const groove = Manifold.hull([low - 1, top + cover].flatMap((y) => [[-0.01, 0], [face, 0]].flatMap(([z]) => [-1, 1].map((d) => [d * inner(y, z), y, z]))));
   const lead = Manifold.hull([low - 1, top + cover].flatMap((y) => [[-0.01, 0.2], [0.2, 0]].flatMap(([z, more]) => [-1, 1].map((d) => [d * (inner(y, z) + more), y, z]))));
   const holes = Array.from({ length: marks }, (_, i) => Manifold.cylinder(2, 0.9, 0.9, 24).translate([0, top / 2 + (i - (marks - 1) / 2) * 3.5, face - 0.5]));
-  return across([[0, low], ...rim, [thick, low]]).subtract(Manifold.union([groove, lead, ...holes]));
+  const ramp = Manifold.extrude(polygon(wasm, rampOutline(out, thick)), height).rotate([90, 0, 0]).translate([0, height, 0]);
+  const body = across([[0, low], ...rim, [thick, low]]).intersect(ramp);
+  // The lip keeps square ends, to meet the bin's own.
+  const lipPart = lip && across([[0, start - 1.2 - lipIn], [0, start + 2.9], [1.8 - seat, start + 2.4], [1.8 - seat, start + 0.65], [lipIn, start - 0.05], [lipIn, start - 1.2]]);
+  return (lip ? body.add(lipPart) : body).subtract(Manifold.union([groove, lead, ...holes]));
 }
 
 // Butterfly with its top at z = 0, wings along y. It narrows downward, so pressing it in
@@ -515,7 +524,8 @@ function join(wasm, bucket, cell, seam, others, fit) {
       const side = railHalf(height, lip) + 0.2, front = Math.max(T + RAIL.deep + RAIL.gap + RAIL.back + 0.15, WALL + FILLET + 0.1);
       const slot = (z0, z1) => plan([[T, -side], [T, side], [front, side], [front, -side]].map(([v, s]) => [inset(v), s]), z0, z1);
       // Room for the key: in the fillet or scoop at its foot, and all through the lip.
-      out.carve.push(slot(BASE_H, BASE_H + Math.max(FILLET, ledge - BASE_H) + 0.1));
+      const foot = [[side, T - RAIL.off], [-side, T - RAIL.off], ...rampOutline(side, front - T - RAIL.off).slice(2).reverse().map(([s, v]) => [s, v + T + RAIL.off])];
+      out.carve.push(plan(foot.map(([s, v]) => [inset(v), s]), BASE_H, BASE_H + Math.max(FILLET, ledge - BASE_H) + 0.1));
       if (lip) out.carve.push(slot(top - 0.01, height + 1));
       [-1, 1].forEach((d, piece) => out.ribs[piece].push(hull([[BASE_H - 0.1, RAIL.slope * (end - BASE_H)], [end, 0]].flatMap(([z, w]) => (
         [[T - 0.3, 0], [T + RAIL.deep, 0], [T - 0.3, RAIL.root - 0.25 + w], [T, RAIL.root + w], [T + RAIL.deep, RAIL.root + RAIL.flare + w]].map(([v, s]) => [inset(v), d * s, z]))))));
