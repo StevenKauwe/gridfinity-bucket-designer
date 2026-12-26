@@ -1,6 +1,6 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "../src/models.js";
 import { BIN_GAP } from "./src/bins.js";
-import { MIN_HEIGHT, joinLimit, joinOf } from "./src/geometry.js";
+import { MIN_HEIGHT, joinLimit } from "./src/geometry.js";
 import { baseplateStl, binObjects, binStls, plateObject, previewBin, previewPlate } from "./src/engine.js";
 import { FRAME, esc, miniShape, planSvg, roundPath } from "./src/plan.js";
 import {
@@ -141,19 +141,10 @@ ${buckets.map((b) => `<li><button class="row" data-act="pick" data-id="${esc(b.i
 
 const isSplit = (project, b) => tooBigForBed(project, b) && !!b.split?.enabled && b.split.strategy === "naive";
 const JOIN_NOTE = {
-  keys: "Slide the pieces together. Put a key on each wall and slide it down.",
-  butterfly: "The same wall keys, and a key to press into the floor.",
-  plain: "A straight cut, for tape or glue.",
+  room: "A piece fills the bed, so there is no room for a join there. That cut stays plain.",
+  low: "Push the pieces together and press a key into the floor. This bin is too low for keys on its walls.",
+  null: "Push the pieces together, press the keys into the floor, then slide a key down each wall.",
 };
-const JOIN_LIMIT = {
-  room: "A piece fills the bed, so there is no room for this join there. That cut stays plain.",
-  low: "This bin is too low to join the walls. Only the floor holds.",
-};
-function joinHtml(b) {
-  const join = joinOf(b), limit = joinLimit(b, state.project);
-  return `<div class="join"><h3>Join the pieces with</h3>${seg("Join the pieces with", "join", [["keys", "Wall keys"], ["butterfly", "Butterfly"], ["plain", "None"]], join)}
-<p class="fine">${limit === "room" ? JOIN_LIMIT.room : JOIN_NOTE[join]}</p>${limit === "low" ? `<p class="fine">${JOIN_LIMIT.low}</p>` : ""}</div>`;
-}
 
 function inspectHtml(b, problems) {
   if (!b) return `<div class="empty"><h2>No bin selected</h2><p>Click a bin to change its size, or drag across empty cells to add one.</p></div>`;
@@ -173,7 +164,7 @@ function inspectHtml(b, problems) {
 ${toggle("Stacking lip", "lip", b.include_lip !== false)}${toggle("Magnet holes", "magnet", b.magnet_holes, "For 6 × 2 mm magnets")}${toggle("Screw holes", "screw", b.screw_holes, "For M3 screws")}
 ${holes ? toggle("Holes in outer corners only", "corners", b.only_corners_holes) : ""}${toggle("Scoop", "scoop", b.scoop > 0, "A curved front, to slide small parts out")}
 ${spare ? toggle("Reach the drawer edge", "reach", isReaching(state.project, b), `Widens the bin to use the ${spare} mm gap`) : ""}
-${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split", isSplit(state.project, b)) : ""}${isSplit(state.project, b) ? joinHtml(b) : ""}
+${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split", isSplit(state.project, b)) : ""}${isSplit(state.project, b) ? `<p class="fine join">${JOIN_NOTE[joinLimit(b, state.project)]}</p>` : ""}
 <details><summary>Exact size${icon("down")}</summary><div class="fields two">${num("Bin height", "height", b.height_mm)}${b.scoop > 0 ? num("Scoop size", "scoop", b.scoop * 100, "%") : ""}
 ${num("From left", "body.x", body.x)}${num("From back", "body.y", body.y)}${num("Outside width", "body.w", body.w)}${num("Outside depth", "body.d", body.d)}</div></details>
 <div class="acts">${[["turn", "Turn"], ["copy", "Copy"], ["del", "Delete"]].map(([a, t]) => `<button class="btn" data-act="${a}">${icon(a)}${t}</button>`).join("")}</div>
@@ -408,7 +399,7 @@ const meshes = new Map();
 
 function meshFor(b) {
   const { grid, printer } = state.project;
-  const key = JSON.stringify([b.cells_xy, b.base_cells, b.body_mm, b.height_mm, b.include_lip, b.magnet_holes, b.screw_holes, b.only_corners_holes, b.scoop, b.split?.enabled, b.split?.strategy, joinOf(b), grid.cell_mm, printer.bed_x_mm, printer.bed_y_mm]);
+  const key = JSON.stringify([b.cells_xy, b.base_cells, b.body_mm, b.height_mm, b.include_lip, b.magnet_holes, b.screw_holes, b.only_corners_holes, b.scoop, b.split?.enabled, b.split?.strategy, grid.cell_mm, printer.bed_x_mm, printer.bed_y_mm]);
   if (!meshes.has(key)) {
     if (meshes.size > 150) meshes.delete(meshes.keys().next().value);
     meshes.set(key, previewBin(b, state.project).catch((error) => { meshes.delete(key); throw error; }));
@@ -572,7 +563,7 @@ let job = null;
 async function openPrint() {
   const project = structuredClone(state.project), spans = plateSpans(project), pieces = spans.xs.length * spans.ys.length;
   // Joins need the stronger zones that only a Bambu Studio project can carry.
-  const joined = project.buckets.some((b) => isSplit(project, b) && joinOf(b) !== "plain");
+  const joined = project.buckets.some((b) => isSplit(project, b));
   const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: !joined } };
   const { bed_x_mm: bx, bed_y_mm: by } = project.printer;
   const stops = findProblems(project).filter((p) => p.stop);
@@ -682,7 +673,6 @@ const actions = {
   scoop: () => edit(() => { bin().scoop = bin().scoop > 0 ? 0 : 1; }),
   reach: () => edit((p) => { bin().reach = !isReaching(p, bin()); refit(p, bin()); }),
   split: () => edit(() => { const on = !(bin().split?.enabled && bin().split.strategy === "naive"); bin().split = { ...bin().split, enabled: on, strategy: on ? "naive" : "auto", parts: [] }; }),
-  join: (e) => edit(() => { bin().split = { ...bin().split, join: e.dataset.v }; }),
   stl: saveBin,
   bambu: saveBambu,
   settings: () => $("settingsFile").click(),
