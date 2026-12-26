@@ -376,13 +376,17 @@ export function buildBin(wasm, bucket, cell) {
  * pressed into the floor from inside the bin to pull the two pieces together.
  */
 export const JOINT = {
-  reach: 10, root: 4, panel: 1.6, lap: 1, ramp: 0.8, fin: 1.6, wallFoot: 4,
+  key: true, panels: true, reach: 10, root: 4, panel: 1.6, lap: 1, ramp: 0.8, fin: 1.6, wallFoot: 4,
   wallGap: 0.05, lipGap: 0.05, slopeGap: 0.04, finGap: 0.15, lapGap: 0.2, endGap: 0.3,
 };
 const PITCH = 7.55; // between fins
-// Butterfly key, half widths. The pocket is shallow over the baseplate ridge,
-// where the floor is 2.25 mm thick, and steps down into the solid feet beside it.
-const KEY = { waist: 6.5, tip: 10, wing: 7, depth: 1.6, deep: 3.4, neck: 1, sink: 0.2, draft: Math.tan(Math.PI / 18) };
+// Butterfly key: half widths, and the depth of its pocket at distances from the
+// cut. It is thin over the baseplate ridge, where the floor is 2.25 mm thick, and
+// arches down into the solid feet on both sides.
+const KEY = {
+  waist: 7.5, tip: 13.5, wing: 12, arch: [[1, 1.7], [2.8, 3.5], [10, 5.2]],
+  sink: 0.2, lift: 0.3, draft: Math.tan(Math.PI / 18),
+};
 
 /**
  * Butterfly centred on the origin: across along x, wings along y, floor surface at z = 0.
@@ -395,10 +399,10 @@ function butterfly(wasm, top, grow, wing, lift) {
     const half = KEY.waist + grow + z * KEY.draft;
     return [from, wing].flatMap((s) => [[-half - s * slope, s * dir, z], [half + s * slope, s * dir, z]]);
   }));
-  const shallow = lift - KEY.depth, deep = lift - KEY.deep, neck = KEY.neck + lift / 2;
+  const arch = KEY.arch.map(([from, depth]) => [lift - depth, from + lift / 2]);
   return union([1, -1].flatMap((dir) => [
-    slab(dir, [[top, -0.01], [shallow, -0.01]]),
-    slab(dir, [[shallow + 0.01, neck], [deep, neck + KEY.deep - KEY.depth]]),
+    slab(dir, [[top, -0.01], [arch[0][0], -0.01]]),
+    slab(dir, arch),
   ]));
 }
 
@@ -408,8 +412,8 @@ export function jointKey(wasm, grow = 0, marks = 1) {
   // The first layers spread on the bed, so the wide face starts slightly smaller.
   const rim = wasm.Manifold.cube([99, 99, 9], true);
   const body = wasm.Manifold.union([
-    butterfly(wasm, top, grow, KEY.wing, KEY.sink).subtract(rim.translate([0, 0, top - 0.2 + 4.5])),
-    butterfly(wasm, top, grow - 0.15, KEY.wing - 0.15, KEY.sink),
+    butterfly(wasm, top, grow, KEY.wing, KEY.lift).subtract(rim.translate([0, 0, top - 0.2 + 4.5])),
+    butterfly(wasm, top, grow - 0.15, KEY.wing - 0.15, KEY.lift),
   ]);
   const holes = Array.from({ length: marks }, (_, i) => wasm.Manifold.cylinder(9, 0.6, 0.6, 24, true).translate([(i - (marks - 1) / 2) * 3, 0, 0]));
   return body.subtract(wasm.Manifold.union(holes)).translate([0, 0, -top]).rotate([180, 0, 0]);
@@ -471,7 +475,7 @@ function joint(wasm, bucket, cell, seam, others) {
       }
       // Everything of the neighbour above the joint line, `extra` grown for the female side.
       const islands = [];
-      if (length >= KEY.wing + 1) for (let n = from; n < to; n++) {
+      if (J.key && length >= 8) for (let n = from; n < to; n++) {
         const mid = (n + 0.5) * cell, half = 2 * PITCH - J.fin / 2;
         const flank = fins.filter(([p, q]) => Math.abs(Math.abs((p + q) / 2 - mid) - 2 * PITCH) < 0.01);
         if (flank.length < 2) continue;
@@ -514,10 +518,10 @@ function joint(wasm, bucket, cell, seam, others) {
         const s = J.ramp - z;
         const slab = (drop, lo, hi, len) => bar(wasm, poly([[lo, under - drop - z - 0.2], [hi, under - drop - z - 0.2], [hi, under - drop - z + 0.01], [lo, under - drop - z + 0.01]]), seam, -0.01, len);
         males.push(...spared([slab(0, a, b, s)], 0));
-        females.push(...spared([slab(J.lapGap, a - J.finGap, b + J.finGap, s)], J.finGap));
+        females.push(...spared([slab(J.lapGap, a - J.finGap, b + J.finGap, s + J.finGap)], J.finGap));
       }
       for (const { wall, inward } of ends) {
-        if (!wall || slopeZ - BASE_H < 4) continue;
+        if (!J.panels || !wall || slopeZ - BASE_H < 4) continue;
         const panel = (near, slim) => {
           const far = WALL + J.wallGap + J.panel - slim;
           const top = (inset) => (lip ? slopeZ + inset - WALL - (J.lipGap + slim) * Math.SQRT2 : height - slim);
