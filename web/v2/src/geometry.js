@@ -376,7 +376,7 @@ export function buildBin(wasm, bucket, cell) {
  * pressed into the floor from inside the bin to pull the two pieces together.
  */
 export const JOINT = {
-  key: true, panels: true, reach: 10, root: 4, panel: 1.6, lap: 1, ramp: 0.8, fin: 1.6, wallFoot: 4,
+  key: true, snap: false, panels: true, reach: 10, root: 4, panel: 1.6, lap: 1, ramp: 0.8, fin: 1.6, wallFoot: 4,
   wallGap: 0.05, lipGap: 0.05, slopeGap: 0.04, finGap: 0.15, lapGap: 0.2, endGap: 0.3,
 };
 const PITCH = 7.55; // between fins
@@ -475,12 +475,14 @@ function joint(wasm, bucket, cell, seam, others) {
       }
       // Everything of the neighbour above the joint line, `extra` grown for the female side.
       const islands = [];
-      if (J.key && length >= 8) for (let n = from; n < to; n++) {
-        const mid = (n + 0.5) * cell, half = 2 * PITCH - J.fin / 2;
-        const flank = fins.filter(([p, q]) => Math.abs(Math.abs((p + q) / 2 - mid) - 2 * PITCH) < 0.01);
+      const wide = J.key ? 2 : 1; // fins on each side of the opening
+      if ((J.key || J.snap) && length >= 8) for (let n = from; n < to; n++) {
+        const mid = (n + 0.5) * cell, half = wide * PITCH - J.fin / 2;
+        const flank = fins.filter(([p, q]) => Math.abs(Math.abs((p + q) / 2 - mid) - wide * PITCH) < 0.01);
         if (flank.length < 2) continue;
-        for (let i = fins.length - 1; i >= 0; i--) if (Math.abs((fins[i][0] + fins[i][1]) / 2 - mid) < PITCH + 1) fins.splice(i, 1);
+        for (let i = fins.length - 1; i >= 0; i--) if (Math.abs((fins[i][0] + fins[i][1]) / 2 - mid) < (wide - 1) * PITCH + 1) fins.splice(i, 1);
         islands.push([mid, half]);
+        if (!J.key) continue;
         const pocket = butterfly(wasm, 0.5, 0, KEY.wing + J.endGap, 0);
         keys.push((alongX ? pocket.rotate([0, 0, 90]) : pocket).translate(alongX ? [seam.at, mid, BASE_H] : [mid, seam.at, BASE_H]));
       }
