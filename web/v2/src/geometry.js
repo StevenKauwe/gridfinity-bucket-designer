@@ -272,7 +272,7 @@ function footProfile(top) {
 
 const CORNERS = [[1, 1, 0], [-1, 1, 90], [-1, -1, 180], [1, -1, 270]];
 
-function feet(wasm, cells, outline, bucket, cell) {
+function feet(wasm, cells, outline, bucket, cell, nearCut) {
   const magnet = !!bucket.magnet_holes;
   const screw = !!bucket.screw_holes;
   const half = cell / 2 - GAP;
@@ -301,6 +301,8 @@ function feet(wasm, cells, outline, bucket, cell) {
     if (cutter) {
       holes = CORNERS.filter(([sx, sy]) => !bucket.only_corners_holes
         || (has.has(key(x, y)) && !has.has(key(x + sx, y)) && !has.has(key(x, y - sy))));
+      // A join needs the space of the holes right beside a cut.
+      if (nearCut) holes = holes.filter(([sx, sy]) => !nearCut((x + 0.5) * cell + sx * at, -(y + 0.5) * cell + sy * at));
     }
     const id = holes.map((h) => h[2]).join();
     if (!cache.has(id)) {
@@ -341,7 +343,7 @@ function scoops(wasm, outline, amount, height, lip) {
   return [wasm.Manifold.union(out).intersect(inside)];
 }
 
-function buildGroup(wasm, cells, bucket, cell) {
+function buildGroup(wasm, cells, bucket, cell, nearCut) {
   const outline = binOutline(cells, bucket, cell);
   const lip = bucket.include_lip !== false;
   const height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
@@ -352,40 +354,58 @@ function buildGroup(wasm, cells, bucket, cell) {
   const ledge = outline.inner < GAP ? GAP - outline.inner : 0;
   const shell = loft(wasm, outline.loops, shellProfile(height, lip, ledge));
   const extras = Number(bucket.scoop) > 0 ? scoops(wasm, outline, Number(bucket.scoop), height, lip) : [];
-  return wasm.Manifold.union([shell, ...feet(wasm, cells, outline, bucket, cell), ...extras]);
+  return wasm.Manifold.union([shell, ...feet(wasm, cells, outline, bucket, cell, nearCut), ...extras]);
 }
 
 /** Solids for one bin, in drawer millimetres with y pointing to the back of the drawer. */
-export function buildBin(wasm, bucket, cell) {
-  return cellGroups(bucket.cells_xy).map((group) => buildGroup(wasm, group, bucket, cell));
+export function buildBin(wasm, bucket, cell, nearCut) {
+  return cellGroups(bucket.cells_xy).map((group) => buildGroup(wasm, group, bucket, cell, nearCut));
 }
 
 /**
- * Glue joint between two pieces of a split bin. The piece with more bed room
- * carries it: the inner skin of its neighbour's first 10 mm, as one sliding part.
+ * Joins between the pieces of a split bin. The piece with more bed room carries
+ * the join and slides straight into its neighbour. All of them share one floor:
+ * a thin lap with a short ramp at the cut, held up while it prints by fingers that
+ * reach down through the foot to the bed. Beside a wall the lap's underside climbs
+ * at 45 degrees, which leaves the neighbour's wall standing on its own foot.
  *
- * Seen along the slide, on each side of the bin:
- *   - a panel stands on the floor against the wall and wedges under the lip;
- *   - the floor is a thin lap, thickened by a short ramp at the cut;
- *   - fins below the lap reach down through the foot to the bed. They hold the
- *     lap up while it prints, so it needs no support, and add glue area.
- * Next to a wall the lap's underside climbs at 45 degrees, which leaves the
- * neighbour's wall standing on its own foot. Nothing leaves the bin's outline.
+ * The walls are thicker beside the cut, on the inside only, and taper back.
  *
- * In the middle of each cell the lap is left out, and a wide, tapered butterfly key is
- * pressed into the floor from inside the bin to pull the two pieces together.
+ *   panels  stand on the floor against the wall and wedge under the lip
+ *   keys    a tapered butterfly per cell, pressed into the floor, pulls the cut shut
+ *   arms    two springs per cell snap behind the neighbour's floor
+ *   posts   on the neighbour's walls, for the panel tips to snap behind
+ *   clips   a thin tapered plate per wall, slid down over a rail on both pieces
+ *
+ * Nothing leaves the bin's outline, and nothing needs support.
  */
-export const JOINT = {
-  key: true, snap: false, panels: true, reach: 10, root: 4, panel: 1.6, lap: 1, ramp: 0.8, fin: 1.6, wallFoot: 4,
+export const JOINS = {
+  plain: null,
+  butterfly: { panels: true, keys: true },
+  click: { panels: true, arms: true, posts: true },
+  clips: { arms: true, clips: true },
+};
+export const DEFAULT_JOIN = "click";
+export const joinOf = (bucket) => (Object.hasOwn(JOINS, bucket.split?.join ?? "") ? bucket.split.join : DEFAULT_JOIN);
+
+export const JOIN = {
+  reach: 10, root: 4, wall: 1.75, thick: 13, taper: 4, panel: 1.75, lap: 1, ramp: 0.8, fin: 1.6, wallFoot: 4,
   wallGap: 0.05, lipGap: 0.05, slopeGap: 0.04, finGap: 0.15, lapGap: 0.2, endGap: 0.3,
 };
-const PITCH = 7.55; // between fins
+const PITCH = 7.55; // between fingers
+const T = JOIN.wall;
+const LEAN = Math.tan(Math.PI / 18);
 // Butterfly key: half widths, and the depth of its pocket at distances from the
 // cut. It is thin over the baseplate ridge, where the floor is 2.25 mm thick, and
 // arches down into the solid feet on both sides.
-const KEY = {
-  waist: 7.5, tip: 13.5, wing: 12, arch: [[1, 1.7], [2.8, 3.5], [10, 5.2]],
-  sink: 0.2, lift: 0.3, draft: Math.tan(Math.PI / 18),
+const KEY = { waist: 6.5, tip: 12.5, wing: 12, arch: [[1, 1.7], [2.8, 3.5], [10, 5.2]], sink: 0.2, lift: 0.3, grow: -0.05 };
+// Wall clip: an upside-down U. `stem` is half the width of the rail it squeezes.
+const CLIP = { thick: 0.8, room: 0.95, head: 0.85, over: 1.2, stem: 2.2, rail: 7, bridge: 5, leg: 6, taper: Math.tan(Math.PI / 45), gap: 0.03 };
+const CLIP_TRAVEL = 2 * CLIP.rail + CLIP.bridge + 0.7;
+
+const polygon = (wasm, pts) => {
+  const area = pts.reduce((sum, [x, y], i) => sum + x * pts[(i + 1) % pts.length][1] - y * pts[(i + 1) % pts.length][0], 0);
+  return wasm.CrossSection.evenOdd([area > 0 ? pts : [...pts].reverse()]);
 };
 
 /**
@@ -396,53 +416,64 @@ function butterfly(wasm, top, grow, wing, lift) {
   const slope = (KEY.tip - KEY.waist) / KEY.wing;
   const { hull, union } = wasm.Manifold;
   const slab = (dir, rows) => hull(rows.flatMap(([z, from]) => {
-    const half = KEY.waist + grow + z * KEY.draft;
+    const half = KEY.waist + grow + z * LEAN;
     return [from, wing].flatMap((s) => [[-half - s * slope, s * dir, z], [half + s * slope, s * dir, z]]);
   }));
   const arch = KEY.arch.map(([from, depth]) => [lift - depth, from + lift / 2]);
-  return union([1, -1].flatMap((dir) => [
-    slab(dir, [[top, -0.01], [arch[0][0], -0.01]]),
-    slab(dir, arch),
-  ]));
+  return union([1, -1].flatMap((dir) => [slab(dir, [[top, -0.01], [arch[0][0], -0.01]]), slab(dir, arch)]));
 }
 
 /** A key as printed: wide face on the bed, `marks` small holes to tell sizes apart. */
-export function jointKey(wasm, grow = 0, marks = 1) {
+export function joinKey(wasm, grow = KEY.grow, marks = 0) {
   const top = -KEY.sink;
   // The first layers spread on the bed, so the wide face starts slightly smaller.
   const rim = wasm.Manifold.cube([99, 99, 9], true);
-  const body = wasm.Manifold.union([
+  let body = wasm.Manifold.union([
     butterfly(wasm, top, grow, KEY.wing, KEY.lift).subtract(rim.translate([0, 0, top - 0.2 + 4.5])),
     butterfly(wasm, top, grow - 0.15, KEY.wing - 0.15, KEY.lift),
   ]);
-  const holes = Array.from({ length: marks }, (_, i) => wasm.Manifold.cylinder(9, 0.6, 0.6, 24, true).translate([(i - (marks - 1) / 2) * 3, 0, 0]));
-  return body.subtract(wasm.Manifold.union(holes)).translate([0, 0, -top]).rotate([180, 0, 0]);
+  if (marks) {
+    body = body.subtract(wasm.Manifold.union(Array.from({ length: marks }, (_, i) => (
+      wasm.Manifold.cylinder(9, 0.6, 0.6, 24, true).translate([(i - (marks - 1) / 2) * 3, 0, 0])))));
+  }
+  return body.translate([0, 0, -top]).rotate([180, 0, 0]);
 }
 
-
-/** Solid from a cross section seen along the slide: [across, z], running from s0 to s1 past the cut. */
-function bar(wasm, section, seam, s0, s1) {
-  const solid = wasm.Manifold.extrude(section, s1 - s0);
-  if (seam.axis === "x") return solid.rotate([90, 0, 90]).translate([seam.dir > 0 ? seam.at + s0 : seam.at - s1, 0, 0]);
-  return solid.rotate([90, 0, 0]).translate([0, seam.dir > 0 ? seam.at + s1 : seam.at - s0, 0]);
+/** A wall clip as printed: flat, `rail` side toward -y. Along the wall is x. */
+export function wallClip(wasm, grow = 0) {
+  const { rail, bridge, leg, taper, gap, stem, thick } = CLIP;
+  const top = stem + gap + grow, low = top + rail * taper, wide = low + leg;
+  return wasm.Manifold.extrude(polygon(wasm, [
+    [-wide, 0], [-low, 0], [-top, rail], [top, rail], [low, 0], [wide, 0], [wide, rail + bridge - 2], [wide - 2, rail + bridge], [2 - wide, rail + bridge], [-wide, rail + bridge - 2],
+  ]), thick);
 }
 
-/** Male and female solids for every stretch of floor that crosses the seam. */
-function joint(wasm, bucket, cell, seam, others) {
-  const J = JOINT;
+/** Everything one cut adds to and takes from the two pieces, plus the loose parts it needs. */
+function join(wasm, bucket, cell, seam, others, style, whole) {
+  const J = JOIN;
+  const { Manifold } = wasm;
+  const out = { males: [], females: [], panels: [], carve: [], arms: [], own: [], thickOwn: [], thickNext: [], posts: [], clipPosts: [], keys: [], clips: [], regions: [] };
   const length = Math.min(J.reach, seam.room);
-  const males = [], females = [], panels = [], keys = [];
-  if (length < 3) return { males, females, panels, keys };
+  // Without room on the bed for the full overlap there is no join, only a cut.
+  if (!style || length < J.reach - 0.01) return out;
   const lip = bucket.include_lip !== false;
   const height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
-  const slopeZ = height - LIP_H - 1.2 - (LIP_DEPTH - WALL); // where the lip starts to lean in
+  const slopeZ = lip ? height - LIP_H - 1.2 - (LIP_DEPTH - WALL) : height; // where the lip starts to lean in
   const alongX = seam.axis === "x";
-  const { CrossSection, Manifold } = wasm;
-  const poly = (pts) => {
-    const area = pts.reduce((sum, [x, z], i) => sum + x * pts[(i + 1) % pts.length][1] - z * pts[(i + 1) % pts.length][0], 0);
-    return CrossSection.evenOdd([area > 0 ? pts : [...pts].reverse()]);
-  };
+  const ramp = Number(bucket.scoop) > 0 ? Math.max(0, scoopRadius(Number(bucket.scoop), height, lip)) : 0;
   const line = Math.round((alongX ? seam.at : -seam.at) / cell);
+
+  // `a` runs across the cut line, `s` from the cut into the neighbour.
+  const at = (a, s) => (alongX ? [seam.at + seam.dir * s, a] : [a, seam.at + seam.dir * s]);
+  const plan = (pts, z0, z1) => Manifold.extrude(polygon(wasm, pts.map(([a, s]) => at(a, s))), z1 - z0).translate([0, 0, z0]);
+  const hull = (pts) => Manifold.hull(pts.map(([a, s, z]) => [...at(a, s), z]));
+  // Solid from a section seen along the slide: [a, z], from s0 to s1.
+  const bar = (pts, s0, s1) => {
+    const solid = Manifold.extrude(polygon(wasm, pts), s1 - s0);
+    if (alongX) return solid.rotate([90, 0, 90]).translate([seam.dir > 0 ? seam.at + s0 : seam.at - s1, 0, 0]);
+    return solid.rotate([90, 0, 0]).translate([0, seam.dir > 0 ? seam.at + s1 : seam.at - s0, 0]);
+  };
+  const clear = (solid) => whole.every((w) => solid.intersect(w).volume() < 0.01);
 
   for (const cells of cellGroups(bucket.cells_xy)) {
     const has = new Set(cells.map(([x, y]) => key(x, y)));
@@ -461,129 +492,209 @@ function joint(wasm, bucket, cell, seam, others) {
       const span = alongX ? [c.x, next.x] : [c.y, next.y];
       const past = Math.max(...span.map((v) => (v - seam.at) * seam.dir));
       const before = Math.max(...span.map((v) => (seam.at - v) * seam.dir));
-      if (past > length + R + 1 && before > J.root + R) walls.push({ at: alongX ? c.y : c.x, inward: alongX ? c.dx : -c.dy });
+      if (past > length + R + 1 && before > J.root + R) {
+        walls.push({ at: alongX ? c.y : c.x, inward: alongX ? c.dx : -c.dy, low: c.dx === 1 ? BASE_H + ramp : BASE_H });
+      }
     });
     for (const [from, to] of runs) {
-      const wallAt = (edge, inward) => walls.find((w) => w.inward === inward && Math.abs(w.at - edge) < cell / 2 + 1);
-      const ends = [[from * cell, 1], [to * cell, -1]].map(([edge, inward]) => ({ edge, inward, wall: wallAt(edge, inward) }));
-      const foot = WALL + J.wallGap + J.wallFoot; // outer face of the fin beside a wall
-      const finEnds = ends.map(({ edge, inward, wall }) => (wall ? wall.at + inward * foot : edge + inward * (J.reach + 4)));
+      const ends = [[from * cell, 1], [to * cell, -1]].map(([edge, inward]) => (
+        { edge, inward, wall: walls.find((w) => w.inward === inward && Math.abs(w.at - edge) < cell / 2 + 1) }));
+      const foot = T + J.wallGap + J.wallFoot; // outer face of the finger beside a wall
+      // At a crossing cut the join stays clear of the other one.
+      const finEnds = ends.map(({ edge, inward, wall }) => (wall ? wall.at + inward * foot : edge + inward * (cell / 2 - PITCH - J.fin / 2)));
+      if (finEnds[1] - finEnds[0] < 2 * J.fin) continue;
       const fins = [[finEnds[0], finEnds[0] + J.fin], [finEnds[1] - J.fin, finEnds[1]]];
       for (let n = from; n < to; n++) for (const k of [-2, -1, 0, 1, 2]) {
         const mid = (n + 0.5) * cell + k * PITCH;
         if (mid - finEnds[0] > J.fin + 4 && finEnds[1] - mid > J.fin + 4) fins.push([mid - J.fin / 2, mid + J.fin / 2]);
       }
-      // Everything of the neighbour above the joint line, `extra` grown for the female side.
-      const islands = [];
-      const wide = J.key ? 2 : 1; // fins on each side of the opening
-      if ((J.key || J.snap) && length >= 8) for (let n = from; n < to; n++) {
-        const mid = (n + 0.5) * cell, half = wide * PITCH - J.fin / 2;
-        const flank = fins.filter(([p, q]) => Math.abs(Math.abs((p + q) / 2 - mid) - wide * PITCH) < 0.01);
-        if (flank.length < 2) continue;
+      // Middle of a cell, where the lap makes way for a key or a pair of spring arms.
+      const wide = style.keys ? 2 : 1, islands = [];
+      if (style.keys || style.arms) for (let n = from; n < to; n++) {
+        const mid = (n + 0.5) * cell;
+        const flank = fins.filter(([p, q]) => Math.abs(Math.abs((p + q) / 2 - mid) - wide * PITCH) < 1);
+        const half = Math.min(...flank.map(([p, q]) => Math.abs((p + q) / 2 - mid))) - J.fin / 2;
+        const reach = style.keys ? KEY.wing + 1 : J.reach;
+        if (flank.length < 2 || !clear(plan([[mid - half, -reach], [mid + half, -reach], [mid + half, reach], [mid - half, reach]], BASE_H + 0.05, height))) continue;
         for (let i = fins.length - 1; i >= 0; i--) if (Math.abs((fins[i][0] + fins[i][1]) / 2 - mid) < (wide - 1) * PITCH + 1) fins.splice(i, 1);
         islands.push([mid, half]);
-        if (!J.key) continue;
-        const pocket = butterfly(wasm, 0.5, 0, KEY.wing + J.endGap, 0);
-        keys.push((alongX ? pocket.rotate([0, 0, 90]) : pocket).translate(alongX ? [seam.at, mid, BASE_H] : [mid, seam.at, BASE_H]));
+        if (style.keys) {
+          const pocket = butterfly(wasm, 0.5, 0, KEY.wing + J.endGap, 0);
+          const turn = (solid) => (alongX ? solid.rotate([0, 0, 90]) : solid).translate([...at(mid, 0), BASE_H]);
+          out.carve.push(turn(pocket));
+          out.keys.push(turn(joinKey(wasm).rotate([180, 0, 0]).translate([0, 0, -KEY.sink])));
+          continue;
+        }
+        for (const m of [1, -1]) {
+          const flat = (pts, z0, z1) => plan(pts.map(([a, s]) => [mid + m * a, s]), z0, z1);
+          const arm = (d) => [[2.2 + d, -3.5], [3.8 - d, -3.5], [3.8 - d, 7.5 + d], [4.4 - d, 7.5 + d], [4.4 - d, 8.3], [3.6 - d, 10 - d], [2.2 + d, 10 - d]];
+          out.own.push(flat([[1.4, -3], [4.2, -3], [4.2, 0.01], [1.4, 0.01]], -1, BASE_H + 1));
+          out.arms.push(flat(arm(0), 0.4, BASE_H), flat(arm(0.2), -1, 0.41));
+          out.females.push(flat([[1.5, -0.01], [3.95, -0.01], [3.95, 7.4], [4.55, 7.4], [4.55, 10.3], [1.5, 10.3]], -1, BASE_H + 1));
+        }
       }
       const spared = (parts, shrink) => {
         if (!islands.length) return parts;
-        const gaps = Manifold.union(islands.map(([mid, half]) => bar(wasm, poly([[mid - half + shrink, -2], [mid + half - shrink, -2], [mid + half - shrink, height + 2], [mid - half + shrink, height + 2]]), seam, -0.02, length + 1)));
+        const gaps = Manifold.union(islands.map(([mid, half]) => plan(
+          [[mid - half + shrink, -0.02], [mid + half - shrink, -0.02], [mid + half - shrink, length + 1], [mid - half + shrink, length + 1]], -2, height + 2)));
         return parts.map((p) => p.subtract(gaps));
       };
-      const section = (g, under, up) => {
-        const at = (i, inset) => ends[i].wall.at + ends[i].inward * inset;
+      // Everything of the neighbour above the join line, grown by the gaps for the female side.
+      const lap = (g, under, up, s0, s1) => {
         const side = (i) => {
-          if (!ends[i].wall) return [[finEnds[i] - ends[i].inward * g.fin, up], [finEnds[i] - ends[i].inward * g.fin, under]];
-          const face = WALL + g.wall;
-          const slope = (inset) => BASE_H + WALL + J.wallGap - inset - g.slope * Math.SQRT2;
-          return [[at(i, face), up], [at(i, face), slope(face)], [at(i, foot - g.fin), slope(foot - g.fin)], [at(i, foot - g.fin), under], [at(i, foot + 0.5), under]];
+          const { wall, inward } = ends[i];
+          if (!wall) return [[finEnds[i] - inward * g.fin, up], [finEnds[i] - inward * g.fin, under]];
+          const face = T + g.wall;
+          const slope = (inset) => BASE_H + T + J.wallGap - inset - g.slope * Math.SQRT2;
+          return [[face, up], [face, slope(face)], [foot - g.fin, slope(foot - g.fin)], [foot - g.fin, under], [foot + 0.5, under]]
+            .map(([inset, z]) => [wall.at + inward * inset, z]);
         };
-        const pts = [...side(0), ...side(1).reverse()];
-        const drop = fins.map(([p, q]) => poly([[p - g.fin, -1], [q + g.fin, -1], [q + g.fin, under + 0.01], [p - g.fin, under + 0.01]]));
-        return [poly(pts), ...drop];
+        return spared([
+          bar([...side(0), ...side(1).reverse()], s0, s1),
+          ...fins.map(([p, q]) => bar([[p - g.fin, -1], [q + g.fin, -1], [q + g.fin, under + 0.01], [p - g.fin, under + 0.01]], s0, s1)),
+        ], Math.max(0, g.fin));
       };
-      const solidOf = (g, under, s0, s1, up) => spared(section(g, under, up).map((c) => bar(wasm, c, seam, s0, s1)), g.fin > 0 ? g.fin : 0);
-      const under = BASE_H - J.lap, up = height + 1;
-      const tight = { wall: J.wallGap, slope: 0, fin: 0 };
-      const lead = { wall: J.wallGap + 0.25, slope: -0.25, fin: -0.2 };
-      const open = { wall: 0, slope: J.slopeGap, fin: J.finGap };
-      const upMale = lip ? slopeZ - 0.5 : up;
-      // The last millimetre is slimmer, so the joint starts easily.
-      males.push(...solidOf(tight, under, -0.01, length - 1, upMale), ...solidOf(lead, under, length - 1.01, length, upMale));
-      females.push(...solidOf(open, under - J.lapGap, -0.01, length + J.endGap, lip ? slopeZ : up));
+      const under = BASE_H - J.lap, up = lip ? slopeZ - 0.5 : height + 1;
+      // The last millimetre is slimmer, so the join starts easily.
+      out.males.push(...lap({ wall: J.wallGap, slope: 0, fin: 0 }, under, up, -0.01, length - 1),
+        ...lap({ wall: J.wallGap + 0.25, slope: -0.25, fin: -0.2 }, under, up, length - 1.01, length));
+      out.females.push(...lap({ wall: 0, slope: J.slopeGap, fin: J.finGap }, under - J.lapGap, lip ? slopeZ : height + 1, -0.01, length + J.endGap));
       // The first layers spread on the bed: widen the slots there.
-      for (const [p, q] of fins) females.push(bar(wasm, poly([[p - 0.4, -1], [q + 0.4, -1], [q + 0.4, 0.4], [q + J.finGap, 0.65], [p - J.finGap, 0.65], [p - 0.4, 0.4]]), seam, -0.01, length + J.endGap));
+      for (const [p, q] of fins) out.females.push(bar([[p - 0.4, -1], [q + 0.4, -1], [q + 0.4, 0.4], [q + J.finGap, 0.65], [p - J.finGap, 0.65], [p - 0.4, 0.4]], -0.01, length + J.endGap));
       // Short ramp under the lap at the cut, in steps of one layer.
-      const [a, b] = [finEnds[0], finEnds[1]];
+      const slab = (a, b, top, len) => bar([[a, top - 0.2], [b, top - 0.2], [b, top + 0.01], [a, top + 0.01]], -0.01, len);
       for (let z = 0; z < J.ramp - EPS; z += 0.2) {
-        const s = J.ramp - z;
-        const slab = (drop, lo, hi, len) => bar(wasm, poly([[lo, under - drop - z - 0.2], [hi, under - drop - z - 0.2], [hi, under - drop - z + 0.01], [lo, under - drop - z + 0.01]]), seam, -0.01, len);
-        males.push(...spared([slab(0, a, b, s)], 0));
-        females.push(...spared([slab(J.lapGap, a - J.finGap, b + J.finGap, s + J.finGap)], J.finGap));
+        out.males.push(...spared([slab(finEnds[0], finEnds[1], under - z, J.ramp - z)], 0));
+        out.females.push(...spared([slab(finEnds[0] - J.finGap, finEnds[1] + J.finGap, under - J.lapGap - z, J.ramp - z + J.finGap)], J.finGap));
       }
+      // Floor, feet and side walls around the cut, where the project file asks for solid infill.
+      const edges = ends.map(({ edge, inward, wall }) => (wall ? wall.at - inward * 0.5 : edge + inward * 0.5));
+      const slabOf = (p, q, z1) => plan([[p, -REGION], [q, -REGION], [q, REGION], [p, REGION]], 0, z1);
+      out.regions.push(Manifold.union([slabOf(edges[0], edges[1], BASE_H),
+        ...ends.filter(({ wall }) => wall).map(({ wall, inward }) => slabOf(wall.at - inward * 0.5, wall.at + inward * 4, height))]));
+
       for (const { wall, inward } of ends) {
-        if (!J.panels || !wall || slopeZ - BASE_H < 4) continue;
-        const panel = (near, slim) => {
-          const far = WALL + J.wallGap + J.panel - slim;
-          const top = (inset) => (lip ? slopeZ + inset - WALL - (J.lipGap + slim) * Math.SQRT2 : height - slim);
-          return poly([[near, BASE_H], [far, BASE_H], [far, top(far)], [near, top(near)]].map(([x, z]) => [wall.at + inward * x, z]));
-        };
-        const past = Manifold.union([bar(wasm, panel(WALL + J.wallGap, 0), seam, -0.01, length - 1), bar(wasm, panel(WALL + J.wallGap + 0.25, 0.25), seam, length - 1.01, length)]);
-        panels.push(Manifold.union([bar(wasm, panel(WALL / 2, 0), seam, -J.root, 0), past]));
+        if (!wall) continue;
+        const inset = (i) => wall.at + inward * i;
+        const under = lip ? slopeZ + LIP_DEPTH - WALL - J.lipGap : height; // nothing goes higher inside the lip
+        const root = style.panels ? T + J.wallGap + J.panel : T;
+        const pad = (pts) => plan([[WALL / 2, 0], ...pts, [WALL, pts.at(-1)[1]], [WALL / 2, pts.at(-1)[1]]].map(([i, s]) => [inset(i), s]), BASE_H, under);
+        const end = J.thick + J.taper;
+        out.thickOwn.push(pad([[root, 0], [root, -J.root], [T, -J.root - 2 * (root - T)], [T, -J.thick], [WALL, -end]]));
+        out.thickNext.push(pad([[T, 0], [T, J.thick], [WALL, end]]));
+        if (style.panels && slopeZ - BASE_H >= 4) {
+          const panel = (near, slim, s0, s1) => {
+            const far = T + J.wallGap + J.panel - slim;
+            const top = (i) => (lip ? Math.min(under, slopeZ + i - WALL - J.lipGap * Math.SQRT2) - slim : height - slim);
+            const mid = Math.min(far, LIP_DEPTH);
+            return bar([[near, BASE_H], [far, BASE_H], [far, top(far)], [mid, top(mid)], [near, top(near)]].map(([i, z]) => [inset(i), z]), s0, s1);
+          };
+          let ahead = Manifold.union([panel(T + J.wallGap, 0, -0.01, length - 1), panel(T + J.wallGap + 0.25, 0.25, length - 1.01, length)]);
+          const z0 = Math.max(BASE_H + 10, wall.low + 2), z1 = lip ? slopeZ : height - 1;
+          if (style.posts && z1 - z0 >= 4) {
+            // The far face leans back, so a pull draws the panel tip toward the wall.
+            const deep = 0.5, back = (i, s) => s + (i - T - deep) * LEAN;
+            const row = (d, s) => [[T - 0.35, z0 - 0.35], [T, z0], [T + d, z0 + d], [T + d, z1], [T - 0.35, z1]].map(([i, z]) => [inset(i), s(i), z]);
+            
+            out.posts.push(hull([...row(0.05, () => 5.7), ...row(deep, () => 6.9), ...row(deep, (i) => back(i, 7.9))]));
+            const hole = [[T - 0.45, z0 - 0.5], [T + 0.05, z0 - 0.5], [T + 0.65, z0 + 0.1], [T + 0.65, height + 1], [T - 0.45, height + 1]];
+            ahead = ahead.subtract(hull(hole.flatMap(([i, z]) => [[inset(i), 5.5, z], [inset(i), back(i, 8), z]])))
+              .subtract(hull([[8.8, 0], [10.1, 0.45]].flatMap(([s, d]) => [[T - 0.65, z0 - 0.5], [T + 0.05 + d, z0 - 0.5], [T + 0.05 + d, height + 1], [T - 0.65, height + 1]].map(([i, z]) => [inset(i), s, z]))));
+          }
+          out.panels.push(ahead);
+        }
+        const z0 = slopeZ - CLIP_TRAVEL;
+        if (style.clips && z0 >= Math.max(BASE_H + FILLET, wall.low) + 0.2) {
+          const { room, head, over, stem, rail, taper, thick } = CLIP;
+          const side = (z) => stem + (z0 + rail - z) * taper;
+          const full = T + room + head;
+          // Rail with a head on each side of the cut. Its underside climbs at 45 degrees.
+          const block = (i0, i1, extra) => hull([[z0, i0, i0], [z0, i1, i1], [z0 + rail, i0, i0], [z0 + rail, i1, i1]]
+            .flatMap(([z, i]) => [-1, 1].map((d) => [inset(i), d * (side(z) + extra), z])));
+          const cut = hull([[T, z0], [full + 0.1, z0 + full + 0.1 - T], [full + 0.1, z0 - 1], [T, z0 - 1]].flatMap(([i, z]) => [[inset(i), -9, z], [inset(i), 9, z]]));
+          const post = Manifold.union([block(T - 0.35, full, 0), block(T + room, full, over)]).subtract(cut);
+          
+          out.clipPosts.push(post);
+          const seat = wallClip(wasm).rotate([90, 0, 0]); // along x, up z, thickness toward -y
+          const placed = alongX
+            ? (inward > 0 ? seat.translate([0, thick, 0]) : seat)
+            : seat.rotate([0, 0, 90]).translate([inward > 0 ? 0 : -thick, 0, 0]);
+          const spot = at(inset(T + (room - thick) / 2), 0);
+          out.clips.push(placed.translate([spot[0], spot[1], z0 + 0.02]));
+        }
       }
     }
   }
-  return { males, females, panels, keys };
+  return out;
+}
+const REGION = 13; // reach of the stronger zone on both sides of a cut
+
+function splitRanges(bucket, project) {
+  const cell = project.grid.cell_mm;
+  const { bed_x_mm: bedX, bed_y_mm: bedY } = project.printer;
+  const { base_cells: base, body_mm: body } = bucket;
+  if (!bucket.split?.enabled || bucket.split.strategy !== "naive" || (body.w <= bedX && body.d <= bedY)) return null;
+  return {
+    xs: splitAxisOnBaseCells({ baseStart: base.x, baseCount: base.w, bodyStart: body.x, bodySize: body.w, bedSize: bedX, cell }),
+    ys: splitAxisOnBaseCells({ baseStart: base.y, baseCount: base.d, bodyStart: body.y, bodySize: body.d, bedSize: bedY, cell }),
+  };
 }
 
 /**
- * Printable pieces of a bin. An oversized bin is cut on cell lines into pieces
- * that slot together and share one open interior.
+ * Printable parts of a bin, all at their place in the drawer. An oversized bin is
+ * cut on cell lines into pieces that share one open interior.
+ *   pieces   solids to print as they stand
+ *   keys     butterfly keys, seated; print `joinKey` instead
+ *   clips    wall clips, seated; print `wallClip` instead
+ *   regions  zones around the joins to print solid
  */
-export function binPieces(wasm, bucket, project) {
+export function binParts(wasm, bucket, project) {
   const cell = project.grid.cell_mm;
-  const solids = buildBin(wasm, bucket, cell);
+  const ranges = splitRanges(bucket, project);
+  if (!ranges) return { pieces: buildBin(wasm, bucket, cell), keys: [], clips: [], regions: [] };
+  const { xs, ys } = ranges, { Manifold } = wasm;
   const { bed_x_mm: bedX, bed_y_mm: bedY } = project.printer;
-  const { base_cells: base, body_mm: body } = bucket;
-  const split = bucket.split?.enabled && bucket.split.strategy === "naive"
-    && (body.w > bedX || body.d > bedY);
-  if (!split) return solids;
-  const xs = splitAxisOnBaseCells({ baseStart: base.x, baseCount: base.w, bodyStart: body.x, bodySize: body.w, bedSize: bedX, cell });
-  const ys = splitAxisOnBaseCells({ baseStart: base.y, baseCount: base.d, bodyStart: body.y, bodySize: body.d, bedSize: bedY, cell });
-  const { Manifold } = wasm;
   const cutsX = xs.slice(1).map(([, , x]) => x), cutsY = ys.slice(1).map(([, , y]) => -y);
-  const far = 1e4;
+  const style = JOINS[joinOf(bucket)];
+  const solids = buildBin(wasm, bucket, cell, style && ((x, y) => cutsX.some((v) => Math.abs(v - x) < cell / 3) || cutsY.some((v) => Math.abs(v - y) < cell / 3)));
+  const far = 1e4, keys = [], clips = [], regions = [];
 
-  const cutAlong = (parts, axis, ranges, bed, others) => {
-    // Room left on the bed beside each piece, less 1 mm, shared if it carries two joints.
-    const room = ranges.map(([, , , size]) => bed - size - 1);
+  const cutAlong = (parts, axis, spans, bed, others) => {
+    // Room left on the bed beside each piece, less 1 mm, shared if it carries two joins.
+    const room = spans.map(([, , , size]) => bed - size - 1);
     let done = [], rest = parts;
-    for (let i = 1; i < ranges.length; i++) {
+    for (let i = 1; i < spans.length; i++) {
       const later = room[i] >= room[i - 1];
       const k = later ? i : i - 1;
-      const at = axis === "x" ? ranges[i][2] : -ranges[i][2];
-      // `dir` points from the piece that carries the joint into its neighbour.
+      const at = axis === "x" ? spans[i][2] : -spans[i][2];
+      // `dir` points from the piece that carries the join into its neighbour.
       const dir = (axis === "x" ? 1 : -1) * (later ? -1 : 1);
       const seam = { axis, at, dir, room: Math.max(0, room[k]) };
-      room[k] -= Math.min(JOINT.reach, seam.room);
+      room[k] -= Math.min(JOIN.reach, seam.room);
       const side = Manifold.cube([far, far, far]).translate(
         axis === "x" ? [dir > 0 ? at : at - far, -far / 2, -10] : [-far / 2, dir > 0 ? at : at - far, -10]);
-      const { males, females, panels, keys } = joint(wasm, bucket, cell, seam, others);
+      const j = join(wasm, bucket, cell, seam, others, style, solids);
+      keys.push(...j.keys);
+      clips.push(...j.clips);
+      regions.push(...j.regions);
+      const add = (solid, more) => (more.length ? Manifold.union([solid, ...more]) : solid);
+      const cut = (solid, less) => (less.length ? solid.subtract(Manifold.union(less)) : solid);
+      const touching = (solid, list = []) => list.filter((p) => !p.intersect(solid).isEmpty());
       const earlier = [], next = [];
       for (const solid of rest) {
         let other = solid.intersect(side), carrier = solid.subtract(side);
-        if (!other.isEmpty() && !carrier.isEmpty()) {
-          if (males.length) {
-            carrier = Manifold.union([carrier, Manifold.union(males).intersect(other)]);
-            other = other.subtract(Manifold.union(females));
-            if (keys.length) {
-              carrier = carrier.subtract(Manifold.union(keys));
-              other = other.subtract(Manifold.union(keys));
-            }
+        if (!other.isEmpty() && !carrier.isEmpty() && j.males.length) {
+          const base = add(carrier, touching(carrier, j.thickOwn));
+          other = add(other, touching(other, j.thickNext));
+          carrier = cut(base, j.own);
+          carrier = add(carrier, [Manifold.union(j.males).intersect(other), ...j.arms.map((a) => a.intersect(solid))]);
+          other = cut(other, [...j.females, ...j.carve]);
+          carrier = add(cut(carrier, j.carve), j.panels.filter((p) => p.intersect(base).volume() > 0.01 || !p.intersect(carrier).isEmpty()));
+          other = add(other, touching(other, j.posts));
+          for (const post of touching(base, j.clipPosts)) {
+            other = Manifold.union([other, post.intersect(side)]);
+            carrier = Manifold.union([carrier, post.subtract(side)]);
           }
-          const own = panels.filter((p) => !p.intersect(carrier).isEmpty() && p.intersect(other).volume() < 0.01);
-          if (own.length) carrier = Manifold.union([carrier, ...own]);
         }
         const [first, second] = later ? [other, carrier] : [carrier, other];
         if (!first.isEmpty()) earlier.push(first);
@@ -596,7 +707,44 @@ export function binPieces(wasm, bucket, project) {
   };
   const strips = xs.length > 1 ? cutAlong(solids, "x", xs, bedX, cutsY) : solids;
   const pieces = ys.length > 1 ? cutAlong(strips, "y", ys, bedY, cutsX) : strips;
-  return pieces.flatMap((p) => p.decompose());
+  return { pieces: pieces.flatMap((p) => p.decompose()), keys, clips, regions };
+}
+
+export const binPieces = (wasm, bucket, project) => binParts(wasm, bucket, project).pieces;
+
+const flatMesh = (solid) => {
+  const { numProp, vertProperties, triVerts } = solid.getMesh();
+  const vertices = new Float32Array((vertProperties.length / numProp) * 3);
+  for (let i = 0, k = 0; i < vertProperties.length; i += numProp) for (let j = 0; j < 3; j++) vertices[k++] = vertProperties[i + j];
+  return { vertices, triangles: triVerts };
+};
+
+// Loose parts get more wall loops. The zones get solid infill instead: Bambu Studio
+// prints a zone with its own number of loops as a separate body, which would cut
+// every wall and foot in two at the zone's edge. Infill leaves the loops whole.
+export const JOIN_LOOPS = 4;
+const ZONE = { sparse_infill_density: "100%", sparse_infill_pattern: "zig-zag" };
+
+/** Objects for a Bambu Studio project: every piece with its join zones, and the loose parts. */
+export function projectObjects(wasm, name, { pieces, keys, clips, regions }) {
+  const centred = (solid) => {
+    const { min, max } = solid.boundingBox();
+    return { move: [-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -min[2]], size: [max[0] - min[0], max[1] - min[1]] };
+  };
+  const out = pieces.map((piece, i) => {
+    const { move, size } = centred(piece);
+    const zones = regions.map((r) => r.intersect(wasm.Manifold.cube([size[0] + 2, size[1] + 2, 1e3], true).translate([-move[0], -move[1], 0])))
+      .filter((r) => !r.isEmpty() && !r.intersect(piece).isEmpty())
+      .map((r) => ({ mesh: flatMesh(r.translate(move)), settings: ZONE }));
+    return { name: pieces.length > 1 ? `${name} part ${i + 1}` : name, size, mesh: flatMesh(piece.translate(move)), zones };
+  });
+  const loose = (label, solid, count) => {
+    const { move, size } = centred(solid);
+    if (count) out.push({ name: `${name} ${label}`, size, mesh: flatMesh(solid.translate(move)), count, settings: { wall_loops: JOIN_LOOPS } });
+  };
+  if (keys.length) loose("key", joinKey(wasm), keys.length);
+  if (clips.length) loose("clip", wallClip(wasm), clips.length);
+  return out;
 }
 
 /** Plain open baseplate, w by d cells, with its corner at the origin. */
