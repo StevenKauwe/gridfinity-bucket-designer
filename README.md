@@ -10,9 +10,9 @@ continue around the overflow region as if it were the same bucket.
 | Build  | Where           | Render                                  |
 | ------ | --------------- | --------------------------------------- |
 | Server | `backend/` + `frontend/` | OpenSCAD CLI subprocess          |
-| Web    | `web/`          | openscad-wasm in the browser, no backend |
+| Web    | `web/`          | Manifold (WASM) in the browser, no backend |
 
-The `web/` build is a feature-parity port that runs entirely client-side and
+The `web/` build is the current designer. It runs entirely client-side and
 deploys to GitHub Pages — see [`web/README.md`](web/README.md).
 
 ## Stack

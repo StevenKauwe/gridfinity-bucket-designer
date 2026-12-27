@@ -19,21 +19,8 @@ python3 -m http.server 8000
 
 ## Verifying it works
 
-1. Open the deployed URL.
-2. Draw a 2×2 base in the canvas.
-3. Click **Export STL (selected)** — the button shows "Rendering…" while
-   openscad-wasm runs (~5–10 s on first export, faster after WASM is cached).
-4. Open the downloaded `.stl` in a slicer.
+1. Open the deployed URL and drag across the grid to add a bin.
+2. Switch to 3D, then choose **Print files** and download them.
+3. Open `/v2/`: it should forward to the main page.
 
-## What gets deployed
-
-- All static files in `web/` (HTML, CSS, JS, SCAD, vendored kennetek + WASM)
-- Approx. 10 MB total (mostly `openscad.wasm` at 7.7 MB, cached after first
-  visit)
-
-## What does NOT get deployed
-
-- The Python backend (`backend/`, `tests/`, `pyproject.toml`)
-- `node_modules`, test reports, etc. (excluded by `.gitignore`)
-
-The browser build is fully self-contained.
+All static files in `web/` are deployed. The Python app (`backend/`, `frontend/`) is not.

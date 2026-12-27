@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vitest";
-import Module from "../../v2/vendor/manifold/manifold.js";
+import Module from "../../vendor/manifold/manifold.js";
 import { defaultProject } from "../../src/models.js";
-import { fittedBody, newBin } from "../../v2/src/bins.js";
-import { bambuFiles, layOut, readSettings } from "../../v2/src/bambu.js";
-import { ASSEMBLY, assembly, LIP_H, binParts, binPieces, buildBaseplate, buildBin, cellGroups, joinLimit, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "../../v2/src/geometry.js";
+import { fittedBody, newBin } from "../../src/bins.js";
+import { bambuFiles, layOut, readSettings } from "../../src/bambu.js";
+import { ASSEMBLY, assembly, LIP_H, binParts, binPieces, buildBaseplate, buildBin, cellGroups, joinLimit, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "../../src/geometry.js";
 
 let wasm;
 beforeAll(async () => { wasm = await Module(); wasm.setup(); });

@@ -65,10 +65,6 @@ export function defaultBucket(id, base_cells, body_mm, defaults) {
   };
 }
 
-export function cloneProject(project) {
-  return JSON.parse(JSON.stringify(project));
-}
-
 // A bucket ID is both an editor selection key and an STL/archive path.
 // Validate the detached import before it can replace the current project.
 export function parseImportedProject(text) {

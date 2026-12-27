@@ -3,7 +3,7 @@ import { defaultBucket, defaultProject } from "../../src/models.js";
 import {
   addBin, copyBin, eraseCell, exampleProject, findProblems, growBin, isReaching, keepSizes, moveBin, plateSpans,
   reachable, rectCells, refit, resizeBin, stepHeight, turnBin, updateFirstGap,
-} from "../../v2/src/layout.js";
+} from "../../src/layout.js";
 
 const drawer = () => defaultProject(); // 11 by 10 cells with 38 mm spare on the right
 const taken = (p) => p.buckets.flatMap((b) => b.cells_xy.map((c) => c.join()));

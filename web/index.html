@@ -1,145 +1,39 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="en">
 <head>
-  <meta charset="UTF-8" />
-  <title>Gridfinity Bucket Designer</title>
-  <link rel="stylesheet" href="./style.css" />
-  <script type="importmap">
-  {
-    "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.169/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.169/examples/jsm/"
-    }
-  }
-  </script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Gridfinity drawer designer</title>
+<meta name="description" content="Plan a drawer of Gridfinity bins and download the files to print it.">
+<meta name="theme-color" content="#E8ECEE">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='5' fill='%2323292C'/%3E%3Cpath d='M5 5h14v6h-7v8H5z' fill='%23FF6B1A'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600;700&display=swap">
+<link rel="stylesheet" href="./style.css?new">
+<script type="importmap">{"imports":{
+  "three":"https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.min.js",
+  "three/addons/":"https://cdn.jsdelivr.net/npm/three@0.169.0/examples/jsm/",
+  "jszip":"https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm"}}</script>
 </head>
 <body>
-  <div id="app">
-    <header id="toolbar">
-      <span class="brand">Gridfinity Designer</span>
-
-      <span class="group" title="Drawer interior dimensions">
-        <label>Drawer
-          <input id="drawerW" type="number" value="500" title="Width (mm)" />
-          <input id="drawerD" type="number" value="420" title="Depth (mm)" />
-          <input id="drawerH" type="number" value="80" title="Height (mm) — optional, validates that bins fit" />
-        </label>
-      </span>
-
-      <span class="group" title="Gridfinity cell size">
-        <label>Grid <input id="gridSize" type="number" value="42" /></label>
-      </span>
-
-      <span class="group" title="Printer build plate (used for naive split)">
-        <label>Bed
-          <input id="bedX" type="number" value="256" />
-          <input id="bedY" type="number" value="256" />
-        </label>
-      </span>
-
-      <span class="group">
-        <button id="snapToggle" class="active">Snap: ON</button>
-        <button id="undoBtn" title="Undo (⌘Z)">Undo</button>
-        <button id="redoBtn" title="Redo (⌘⇧Z)">Redo</button>
-      </span>
-
-      <span class="group">
-        <button id="loadJson">Load JSON</button>
-        <button id="exportJson">Save JSON</button>
-        <input id="jsonFile" type="file" accept="application/json" hidden />
-      </span>
-
-      <span class="group">
-        <button id="exportStl" class="primary">Export STL</button>
-        <button id="previewAll">Preview All</button>
-        <button id="exportBaseplate">Baseplate</button>
-        <button id="exportBundle">Bundle</button>
-      </span>
-    </header>
-
-    <aside id="tools">
-      <button data-tool="box" class="active" title="Draw a rectangular bin (B)">
-        <span class="icon">▭</span><span>Box</span>
-      </button>
-      <button data-tool="path" title="Paint cells to draw any grid shape (P)">
-        <span class="icon">✎</span><span>Path</span>
-      </button>
-      <button data-tool="erase" title="Click cells to remove from a bin (E)">
-        <span class="icon">⌫</span><span>Erase</span>
-      </button>
-    </aside>
-
-    <main id="canvasWrap">
-      <svg id="editor" xmlns="http://www.w3.org/2000/svg"></svg>
-      <span id="hint">Click center handle to move · Wheel / ←→ to rotate selection</span>
-      <span id="status"></span>
-    </main>
-
-    <aside id="properties">
-      <h2>Properties</h2>
-      <div id="noSelection">Select or draw a bucket to edit its properties.</div>
-      <div id="bucketProps" hidden>
-        <label>Name <input id="propName" /></label>
-
-        <fieldset>
-          <legend>Bin</legend>
-          <label>Height (mm) <input id="propHeight" type="number" value="42" step="0.5" /></label>
-          <label>Wall (mm) <input id="propWall" type="number" step="0.05" value="0.95" /></label>
-          <label>Floor (mm) <input id="propFloor" type="number" step="0.05" value="0.7" /></label>
-          <label>Corner radius <input id="propRadius" type="number" step="0.05" value="3.75" /></label>
-        </fieldset>
-
-        <fieldset>
-          <legend>Base cells (bbox)</legend>
-          <label>x <input id="propBaseX" type="number" /></label>
-          <label>y <input id="propBaseY" type="number" /></label>
-          <label>w <input id="propBaseW" type="number" min="1" /></label>
-          <label>d <input id="propBaseD" type="number" min="1" /></label>
-        </fieldset>
-
-        <fieldset>
-          <legend>Body (mm, bbox)</legend>
-          <label>x <input id="propBodyX" type="number" step="0.5" /></label>
-          <label>y <input id="propBodyY" type="number" step="0.5" /></label>
-          <label>w <input id="propBodyW" type="number" step="0.5" /></label>
-          <label>d <input id="propBodyD" type="number" step="0.5" /></label>
-        </fieldset>
-
-        <fieldset>
-          <legend>Gridfinity options</legend>
-          <label class="checkbox"><input id="propIncludeLip" type="checkbox" checked /> Stackable top lip</label>
-          <label class="checkbox"><input id="propMagnetHoles" type="checkbox" /> Magnet holes</label>
-          <label class="checkbox"><input id="propScrewHoles" type="checkbox" /> Screw holes</label>
-          <label class="checkbox"><input id="propOnlyCornersHoles" type="checkbox" /> Only corner holes</label>
-          <label>Scoop (0–1) <input id="propScoop" type="number" min="0" max="1" step="0.1" value="0" /></label>
-          <label>Tab style
-            <select id="propStyleTab">
-              <option value="0">Full</option>
-              <option value="1">Auto</option>
-              <option value="2">Left</option>
-              <option value="3">Center</option>
-              <option value="4">Right</option>
-              <option value="5" selected>None</option>
-            </select>
-          </label>
-        </fieldset>
-
-        <fieldset>
-          <legend>Split</legend>
-          <label class="checkbox"><input id="propNaiveSplit" type="checkbox" /> Naive split oversized export</label>
-        </fieldset>
-
-        <button id="previewStl" class="primary">Preview 3D</button>
-        <button id="rotateLeft">⟲ Rotate −90°</button>
-        <button id="rotateRight">⟳ Rotate +90°</button>
-        <button id="resetBody">Reset body to base</button>
-        <button id="setGridfinityDefaults">Reset to Gridfinity defaults</button>
-        <button id="deleteBucket" class="danger">Delete bucket</button>
-      </div>
-      <h3>Issues</h3>
-      <ul id="issues"></ul>
-    </aside>
-  </div>
-  <script type="module" src="./app.js"></script>
+<div id="app">
+  <header id="top"></header>
+  <aside id="left" aria-label="Drawer and bins"></aside>
+  <main id="stage">
+    <div id="plan"><svg id="svg" role="group" aria-label="Drawer plan" preserveAspectRatio="xMidYMid meet"></svg><button id="fit" class="btn" data-act="fit" hidden>Show whole drawer</button></div>
+    <div id="space" hidden><div id="canvas3d"></div><p id="busy3d" role="status" hidden>Building 3D view…</p>
+      <div id="build" hidden><button class="icon" data-act="play"></button><div><p id="buildStep" role="status"></p><input id="built" type="range" min="0" max="1" step="any" value="1" aria-label="How far the bin is put together"></div></div></div>
+    <div id="tools"></div>
+  </main>
+  <aside id="right" aria-label="Selected bin"><div id="mini3d" hidden></div><div id="inspect"></div></aside>
+  <footer id="foot"></footer>
+</div>
+<dialog id="menu" aria-labelledby="menuTitle"></dialog>
+<dialog id="print" aria-labelledby="printTitle"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<input id="file" type="file" accept=".json,application/json" hidden>
+<input id="settingsFile" type="file" accept=".3mf,model/3mf" hidden>
+<noscript>This designer needs JavaScript.</noscript>
+<script type="module" src="./app.js?new"></script>
 </body>
 </html>

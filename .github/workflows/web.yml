@@ -1,0 +1,26 @@
+name: Web tests
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - ".github/workflows/web.yml"
+permissions:
+  contents: read
+jobs:
+  check:
+    # Keep the browser check on an explicit runner image, independent of ubuntu-latest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - working-directory: web
+        run: |
+          npm ci
+          npm test
+          npx playwright install --with-deps chromium
+          npx playwright test
