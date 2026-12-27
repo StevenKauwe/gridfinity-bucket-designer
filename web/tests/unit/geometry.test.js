@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import Module from "../../vendor/manifold/manifold.js";
 import { defaultProject } from "../../src/models.js";
 import { fittedBody, newBin } from "../../src/bins.js";
-import { bambuFiles, layOut, readSettings } from "../../src/bambu.js";
+import { bambuFiles, layOut, planPlates, readSettings, stockSettings } from "../../src/bambu.js";
 import { ASSEMBLY, assembly, LIP_H, binParts, binPieces, buildBaseplate, buildBin, cellGroups, joinLimit, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "../../src/geometry.js";
 
 let wasm;
@@ -224,7 +224,7 @@ describe("splitting for the print bed", () => {
 });
 
 describe("Bambu Studio projects", () => {
-  it("carries the user's own settings whole, and claims none without them", () => {
+  it("uses a stock project when no template exists and preserves uploaded settings exactly", () => {
     const text = JSON.stringify({ version: "02.09.02.62", printer_settings_id: "P2S", print_settings_id: "0.20", filament_settings_id: ["PLA"], curr_bed_type: "Textured PEI Plate", printable_area: ["0x0", "256x0", "256x256", "0x256"] });
     const own = readSettings(text);
     expect(own.names).toEqual(["P2S", "0.20", "PLA", "Textured PEI Plate"]);
@@ -233,9 +233,37 @@ describe("Bambu Studio projects", () => {
     const files = (o) => Object.fromEntries(bambuFiles(objects, project.printer, o).map((f) => [f.name, f.text]));
     expect(files(own)["Metadata/project_settings.config"]).toBe(text);
     expect(files(own)["3D/3dmodel.model"]).toContain(">BambuStudio-02.09.02.62<");
-    expect(files()).not.toHaveProperty(["Metadata/project_settings.config"]);
-    expect(files()["3D/3dmodel.model"]).toContain(">BambuStudio-00.00.00.00<");
+    const stock = JSON.parse(files()["Metadata/project_settings.config"]);
+    expect(stock).toMatchObject({
+      printer_settings_id: "Bambu Lab P2S 0.4 nozzle", nozzle_diameter: ["0.4"],
+      printable_area: ["0x0", "256x0", "256x256", "0x256"], filament_type: ["PLA"],
+      filament_extruder_variant: ["Direct Drive Standard"], filament_self_index: ["1"],
+    });
+    expect(stock).not.toHaveProperty("machine_start_gcode");
+    expect(files()["3D/3dmodel.model"]).toContain(`>BambuStudio-${stock.version}<`);
     for (const bad of [undefined, "x", "{}", text.replace("02.09.02.62", "<b>")]) expect(() => readSettings(bad)).toThrow("no printer settings");
+  });
+
+  it("uses the template bed, keeps out of its excluded corner and rejects unsafe sizes", () => {
+    const p = { bed_x_mm: 180, bed_y_mm: 180, bed_z_mm: 180 };
+    const mini = stockSettings(p);
+    expect(mini.names[0]).toContain("A1 mini");
+    expect(() => stockSettings(p, "P2S")).toThrow("matching");
+    expect(() => stockSettings({ ...p, bed_y_mm: 200 })).toThrow("matching");
+    const profile = readSettings(JSON.stringify({ ...JSON.parse(mini.text), bed_exclude_area: ["0x0", "18x0", "18x28", "0x28"] }));
+    const objects = [plateObject(wasm, 1, 1, 42)];
+    const { width, depth, items: [tile] } = planPlates(objects, project.printer, profile);
+    expect([width, depth]).toEqual([180, 180]);
+    expect(tile.x - 21 >= 18 || tile.y - 21 >= 28).toBe(true);
+    expect(() => planPlates([plateObject(wasm, 5, 5, 42)], project.printer, mini)).toThrow("won't fit");
+    expect(() => planPlates(objects, project.printer, { ...mini, height: 4 })).toThrow("height");
+    expect(() => layOut(Array(37).fill([160, 160]), 180, 180)).toThrow("36 plates");
+  });
+
+  it("uses the tall space beside a tile and rotates a long part into it", () => {
+    const spots = layOut([[180, 200], [150, 60]], 256, 256);
+    expect(spots[1]).toMatchObject({ plate: 0, rotated: true });
+    expect(spots[1].x - spots[0].x).toBeGreaterThanOrEqual(126);
   });
 
   it("lays parts out inside the bed without touching", () => {
@@ -259,9 +287,14 @@ describe("Bambu Studio projects", () => {
     const settings = files["Metadata/model_settings.config"], model = files["3D/3dmodel.model"];
     expect(settings.match(/subtype="modifier_part"/g)).toHaveLength(6);
     expect(settings.match(/key="sparse_infill_density" value="100%"/g)).toHaveLength(6);
-    expect(settings.match(/key="wall_loops" value="4"/g)).toHaveLength(2);
+    expect(settings.match(/key="wall_loops" value="4"/g)).toHaveLength(4);
     expect(settings).not.toContain("<b>");
-    expect(model.match(/<item /g)).toHaveLength(8);
+    const ids = [...model.matchAll(/<item objectid="(\d+)"/g)].map((m) => m[1]);
+    expect(new Set(ids).size).toBe(8);
+    const assigned = [...settings.matchAll(/key="object_id" value="(\d+)"/g)].map((m) => m[1]);
+    expect(assigned.sort()).toEqual(ids.sort());
+    expect(settings.match(/key="instance_id" value="0"/g)).toHaveLength(8);
+    expect(settings.match(/subtype="normal_part"/g)).toHaveLength(8);
     // Every index in the model names a vertex that exists.
     for (const [, vertices, triangles] of model.matchAll(/<vertices>(.*?)<\/vertices><triangles>(.*?)<\/triangles>/g)) {
       const n = vertices.split("<vertex").length - 1;

@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { devices, expect, test } from "@playwright/test";
 import JSZip from "jszip";
+import { checkProject } from "./bambu.js";
 
 const phone = { ...devices["iPhone 13"], defaultBrowserType: undefined };
 delete phone.defaultBrowserType;
@@ -89,6 +90,36 @@ function common() {
     expect(names).toContain("workshop-drawer.json");
   });
 
+  test("the example downloads as one Bambu project with independent pieces on ready plates", async ({ page }) => {
+    await page.goto("/v2/");
+    await page.locator('[data-act="example"]:visible').click();
+    await page.locator('[data-act="print"]:visible').click();
+    await page.locator('[data-act="format"][data-v="bambu"]').click();
+    const printer = page.locator('#print [data-field="stockPrinter"]');
+    await expect(printer).toHaveValue("P2S");
+    const model = test.info().titlePath.includes("phone") ? "A1" : "P2S";
+    await printer.selectOption(model);
+    const preview = page.locator(".plate-plan");
+    await expect(preview).toContainText("18 separate objects", { timeout: 30_000 });
+    await expect(preview.locator("rect")).toHaveCount(18);
+    const expected = await preview.locator("svg").evaluateAll((beds) => beds.map((bed) =>
+      Array.from(bed.querySelectorAll("title"), (t) => t.textContent).sort()));
+    expect(expected.length).toBeLessThanOrEqual(10);
+    expect(expected.flat().filter((name) => name.startsWith("Baseplate"))).toHaveLength(4);
+    expect(await page.locator("#print").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    await page.locator('[data-want="bins"]').uncheck();
+    await expect(preview.locator("svg")).toHaveCount(4);
+    await page.locator('[data-want="bins"]').check();
+    await expect(preview.locator("rect")).toHaveCount(18);
+    const all = await saved(page, () => page.locator('[data-act="download"]').click());
+    expect(all.name).toBe("workshop-drawer.zip");
+    const bundle = await JSZip.loadAsync(all.bytes, { checkCRC32: true });
+    expect(Object.keys(bundle.files).sort()).toEqual(["workshop-drawer.3mf", "workshop-drawer.json"]);
+    const drawer = await bundle.file("workshop-drawer.json").async("string");
+    expect(JSON.parse(drawer)).toEqual(await project(page));
+    await checkProject({ name: "workshop-drawer.3mf", bytes: await bundle.file("workshop-drawer.3mf").async("nodebuffer") }, model, expected);
+  });
+
   test("a split bin explains its join and saves a Bambu Studio project", async ({ page }) => {
     const big = { drawer: { width_mm: 100, depth_mm: 300, height_mm: 80 }, grid: { cell_mm: 42, clearance_mm: 0.25 }, printer: { bed_x_mm: 256, bed_y_mm: 256, bed_z_mm: 256 }, name: "Long", buckets: [
       { id: "a", name: "Pens", base_cells: { x: 0, y: 0, w: 1, d: 7 }, body_mm: { x: 0.1, y: 0.1, w: 41.8, d: 293.8 }, height_mm: 42, split: { enabled: true, strategy: "naive", parts: [] } }] };
@@ -99,6 +130,7 @@ function common() {
     expect(Object.keys((await JSZip.loadAsync(stl.bytes)).files).sort()).toEqual(["pens-butterfly-print-1.stl", "pens-part-1.stl", "pens-part-2.stl", "pens-wall-key-print-2.stl"]);
     const one = await saved(page, () => page.locator('[data-act="bambu"]').click());
     expect(one.name).toBe("pens.3mf");
+    await checkProject(one, "P2S", [["Pens butterfly", "Pens part 1", "Pens part 2", "Pens wall key", "Pens wall key (2)"]]);
     // The 3D view plays the assembly, and the slider takes it apart again.
     await page.locator('[data-act="assemble"]').click();
     await expect(page.locator("#buildStep")).toHaveText("1. Push the 2 pieces together");
@@ -117,6 +149,11 @@ function common() {
     await expect(page.locator("#build")).toBeHidden();
     await page.locator('[data-act="print"]:visible').click();
     const button = page.locator('[data-act="download"]');
+    await expect(button).toHaveText("Download 2 files (.zip)");
+    await page.locator('[data-want="file"]').uncheck();
+    await page.locator('[data-act="format"][data-v="stl"]').click();
+    await page.locator('[data-act="format"][data-v="bambu"]').click();
+    await expect(page.locator('[data-want="file"]')).not.toBeChecked();
     await expect(button).toHaveText("Download long.3mf");
     const own = new JSZip().file("Metadata/project_settings.config", JSON.stringify({ version: "02.09.02.62", printer_settings_id: "My P2S", print_settings_id: "0.20", filament_settings_id: ["My PLA"], curr_bed_type: "Textured PEI Plate" }));
     await page.locator("#settingsFile").setInputFiles({ name: "mine.3mf", mimeType: "model/3mf", buffer: await own.generateAsync({ type: "nodebuffer" }) });
@@ -130,8 +167,9 @@ function common() {
     await page.reload();
     await page.locator('[data-act="print"]:visible').click();
     await expect(page.locator(".own")).toContainText("My P2S");
+    await expect(page.locator('[data-want="file"]')).toBeChecked();
     await page.locator('[data-act="noSettings"]').click();
-    await expect(page.locator(".own")).toContainText("stay as you have them");
+    await expect(page.locator('#print [data-field="stockPrinter"]')).toHaveValue("P2S");
   });
 
   test("shows the drawer in 3D and has no sideways scroll", async ({ page }) => {
