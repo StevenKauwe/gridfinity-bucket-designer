@@ -1,959 +1,852 @@
-// Gridfinity Bucket Designer — vanilla JS frontend (browser-only WASM build).
+import { defaultProject, hydrateBucketCells, parseImportedProject } from "./src/models.js";
+import { BIN_GAP } from "./src/bins.js";
+import { APART, ASSEMBLY, MIN_HEIGHT, hasJoin, joinLimit } from "./src/geometry.js";
+import { baseplateStl, binObjects, binStls, plateObject, previewBin, previewPlate } from "./src/engine.js";
+import { FRAME, esc, miniShape, planSvg, roundPath } from "./src/plan.js";
 import {
-  defaultProject as _defaultProject,
-  defaultBucket,
-  cloneProject,
-  hydrateBucketCells,
-  parseImportedProject,
-  bucketCellSet,
-  cellKey,
-  recomputeBoundsFromCells,
-  translateBucketCells,
-  rotateBucketCells90,
-} from "./src/models.js";
-import { assertRectangularBuckets, validateProject } from "./src/validate.js";
-import { naiveSplitBucket, balancedBaseplateAxisCells } from "./src/split.js";
-import { generateBucketStl, generateBaseplateStl } from "./src/cad.js";
-import { openPreview, openPreviewScene, warmPreview } from "./src/preview.js";
+  MAX_HEIGHT, UNIT, addBin, binAt, cellsFree, copyBin, describeShape, eraseCell, exampleProject,
+  findProblems, gridSize, growBin, isReaching, isStandard, keepSizes, moveBin, plateSpans, reachable, rectCells, refit, resizeBin,
+  stepHeight, tooBigForBed, turnBin, updateFirstGap,
+} from "./src/layout.js";
 
-// JSZip from CDN for multi-file export.
-import JSZip from "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm";
+const $ = (id) => document.getElementById(id);
+const STORE = "gridfinity-v2"; // from when this page lived at /v2, so saved drawers carry over
+const HOT = 0xff6b1a, PALE = 0xffb185, GREY = 0xc9d1d4, DARK = 0x353e42, KEY = 0x1f7a8c;
+const desk = matchMedia("(min-width: 1000px)");
 
-const SVG_NS = "http://www.w3.org/2000/svg";
-const defaultProject = _defaultProject;
+const state = { project: load(), selected: null, tool: "draw", view: "plan", scope: "drawer", undo: [], redo: [], zoom: null };
 
-// Drawer wall thickness for visualization (mm). Purely visual — does not
-// reduce interior buildable area.
-const DRAWER_WALL_MM = 16;
+function blank() { return { ...defaultProject(), name: "My drawer", bin_gap_mm: BIN_GAP }; }
 
-const state = {
-  project: defaultProject(),
-  tool: "box",
-  snap: true,
-  selectedId: null,
-  scale: 1.5, // px per mm
-  undo: [],
-  redo: [],
+function load() {
+  try {
+    const saved = localStorage.getItem(STORE);
+    if (saved) {
+      const p = checked(parseImportedProject(saved));
+      updateFirstGap(p);
+      return p;
+    }
+  } catch (error) { console.warn("Saved drawer could not be opened", error); }
+  return blank();
+}
+
+/** Fill gaps in an opened file and refuse one that would break the page. */
+function checked(p) {
+  const base = blank();
+  for (const k of ["drawer", "grid", "printer", "defaults"]) p[k] = { ...base[k], ...p[k] };
+  p.name = String(p.name || base.name);
+  const num = (o, keys) => keys.every((k) => Number.isFinite(o?.[k]));
+  const ok = num(p.drawer, ["width_mm", "depth_mm"]) && num(p.printer, ["bed_x_mm", "bed_y_mm", "bed_z_mm"]) && p.grid.cell_mm >= 20
+    && p.buckets.every((b) => typeof b.id === "string" && num(b, ["height_mm"]) && num(b.base_cells, ["x", "y", "w", "d"])
+      && num(b.body_mm, ["x", "y", "w", "d"]) && b.cells_xy.length && b.cells_xy.every((c) => c.length === 2 && c.every(Number.isInteger)));
+  if (!ok) throw new Error("This file isn't a drawer project.");
+  for (const b of p.buckets) b.name = String(b.name || b.id);
+  return p;
+}
+
+const bin = () => state.project.buckets.find((b) => b.id === state.selected);
+
+let toastTimer;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => $("toast").classList.remove("show"), 3200);
+}
+
+// ---------- changes and undo ----------
+function remember(before) {
+  state.undo.push(before);
+  if (state.undo.length > 100) state.undo.shift();
+  state.redo = [];
+}
+
+/** Run an edit as one undo step. Returning false means nothing changed. */
+function edit(change) {
+  const before = JSON.stringify(state.project);
+  const result = change(state.project);
+  if (result !== false && JSON.stringify(state.project) !== before) remember(before);
+  save();
+  render();
+  return result;
+}
+
+// The first version of this site kept rendered models here. They only take up room now.
+try { for (const key of Object.keys(localStorage)) if (key.startsWith("stl-cache:")) localStorage.removeItem(key); } catch { /* storage is off */ }
+
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify(state.project)); } catch { /* private mode or full: the page still works */ }
+}
+
+function travel(from, to) {
+  if (!state[from].length) return;
+  state[to].push(JSON.stringify(state.project));
+  state.project = JSON.parse(state[from].pop());
+  state.project.buckets.forEach(hydrateBucketCells);
+  save();
+  render();
+}
+
+function select(id) { state.selected = id; render(); }
+
+// ---------- drawing the page ----------
+const ICON = {
+  undo: "M9 7 5 11l4 4M5 11h9a5 5 0 0 1 0 10h-3", redo: "m15 7 4 4-4 4M19 11h-9a5 5 0 0 0 0 10h3",
+  draw: "M4 6h16v12H4zM12 9v6M9 12h6", shape: "M4 4h8v8h8v8H4z", erase: "m8 19-5-5 10-10 7 7-8 8zM8 19h12",
+  turn: "M19 12a7 7 0 1 1-2-5M19 4v4h-4", copy: "M8 8h12v12H8zM16 8V4H4v12h4", del: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
+  close: "m6 6 12 12M18 6 6 18", down: "m6 9 6 6 6-6", ok: "m5 12 5 5 9-10", minus: "M6 12h12", plus: "M6 12h12M12 6v12",
+  play: "M8 5v14l11-7z", pause: "M9 5v14M15 5v14",
+  warn: "M12 4 3 20h18zM12 10v4M12 17v.01",
+};
+const icon = (name) => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${ICON[name]}"/></svg>`;
+const iconBtn = (name, act, label, off) => `<button class="icon" data-act="${act}" aria-label="${label}" title="${label}"${off ? " disabled" : ""}>${icon(name)}</button>`;
+const seg = (label, act, items, on) => `<div class="seg" role="group" aria-label="${label}">${items.map(([v, t, i, off]) => `<button data-act="${act}" data-v="${v}" aria-pressed="${v === on}"${off ? " disabled" : ""}>${i ? icon(i) : ""}${t}</button>`).join("")}</div>`;
+const num = (label, field, value, unit = "mm") => `<label class="num">${label}<span><input data-field="${field}" type="number" inputmode="decimal" step="any" value="${+(+value).toFixed(2)}">${unit}</span></label>`;
+const toggle = (label, act, on, note = "") => `<button class="switch" role="switch" data-act="${act}" aria-checked="${!!on}"><span>${label}${note ? `<small>${note}</small>` : ""}</span><i></i></button>`;
+const step = (label, act, value, note) => `<div class="step"><span>${label}</span><div>${iconBtn("minus", `${act}-`, `Less ${label.toLowerCase()}`)}<output>${value}<small>${note}</small></output>${iconBtn("plus", `${act}+`, `More ${label.toLowerCase()}`)}</div></div>`;
+const viewSeg = () => seg("View", "view", [["plan", "Plan"], ["3d", "3D"]], state.view);
+const units = (mm) => `${+(mm / UNIT).toFixed(1)}u`;
+
+// Replace markup but keep keyboard focus and scroll where they were.
+function fill(el, html) {
+  if (el.lastHtml === html) return;
+  const active = el.contains(document.activeElement) ? document.activeElement.dataset : null;
+  const top = el.scrollTop, open = !!el.querySelector("details")?.open;
+  el.innerHTML = html;
+  el.lastHtml = html;
+  if (open) { const d = el.querySelector("details"); if (d) d.open = true; }
+  el.scrollTop = top;
+  if (active?.act || active?.field) {
+    const v = active.v ?? active.id;
+    el.querySelector(active.field ? `[data-field="${active.field}"]`
+      : `[data-act="${active.act}"]${active.v ? `[data-v="${CSS.escape(v)}"]` : active.id ? `[data-id="${CSS.escape(v)}"]` : ""}`)?.focus();
+  }
+}
+
+const drawerFields = () => {
+  const { drawer, printer, grid } = state.project;
+  return `<div class="fields">${num("Width", "drawer.width_mm", drawer.width_mm)}${num("Depth", "drawer.depth_mm", drawer.depth_mm)}${num("Height", "drawer.height_mm", drawer.height_mm)}
+${num("Bed width", "printer.bed_x_mm", printer.bed_x_mm)}${num("Bed depth", "printer.bed_y_mm", printer.bed_y_mm)}${num("Grid", "grid.cell_mm", grid.cell_mm)}</div>`;
 };
 
-const editor = document.getElementById("editor");
-
-// ---------- Coordinate helpers ----------
-function mmToPx(v) { return v * state.scale; }
-function pxToMm(v) { return v / state.scale; }
-
-function svgPoint(evt) {
-  const rect = editor.getBoundingClientRect();
-  return {
-    x: pxToMm(evt.clientX - rect.left) - DRAWER_WALL_MM,
-    y: pxToMm(evt.clientY - rect.top) - DRAWER_WALL_MM,
-  };
-}
-
-function clamp(v, min, max) {
-  return Math.min(max, Math.max(min, v));
-}
-
-function pointToCell(p) {
-  const cell = state.project.grid.cell_mm;
-  return { cx: Math.floor(p.x / cell), cy: Math.floor(p.y / cell) };
-}
-
-function startCellForDraw(v, max, cell) {
-  const fullCells = Math.floor(max / cell);
-  if (fullCells > 0 && v >= fullCells * cell) return fullCells - 1;
-  return Math.max(0, Math.floor(v / cell));
-}
-
-function edgeAwareSpan(startCell, currentMm, axisMax, cell) {
-  const eps = 0.001;
-  const startMm = startCell * cell;
-  const current = clamp(currentMm, 0, axisMax);
-  const fullCells = Math.floor(axisMax / cell);
-
-  if (current >= startMm) {
-    const endCell = current >= axisMax - eps ? fullCells : Math.ceil(current / cell);
-    const cells = Math.max(1, endCell - startCell);
-    const endMm = current >= axisMax - eps ? axisMax : (startCell + cells) * cell;
-    return { cellStart: startCell, cells, bodyStart: startMm, bodySize: Math.max(1, endMm - startMm) };
+function leftHtml(problems) {
+  const { buckets } = state.project;
+  const fields = `<h2>Drawer</h2>${drawerFields()}`;
+  if (!buckets.length) {
+    return `<div class="empty">${fields.replace("Drawer</h2>", "How big is your drawer?</h2>")}<p>Measure the inside. Then drag across the grid to add your first bin.</p><button class="btn" data-act="example">Start from an example</button></div>`;
   }
-
-  const cellStart = Math.max(0, Math.floor(current / cell));
-  const cells = Math.max(1, startCell - cellStart + 1);
-  const bodyStart = cellStart * cell;
-  return { cellStart, cells, bodyStart, bodySize: cells * cell };
+  const status = problems.length
+    ? `<span class="fine warn">${problems.length} ${problems.length === 1 ? "problem" : "problems"}</span>` : `<span class="fine">${icon("ok")}Everything fits</span>`;
+  return `<div class="desk" style="margin-bottom:20px">${fields}</div>
+<div class="head"><h2>${buckets.length} ${buckets.length === 1 ? "bin" : "bins"}</h2>${status}</div><ul class="list">
+${problems.map((p) => `<li><button class="row issue" data-act="pick" data-id="${esc(p.id ?? "")}">${icon("warn")}<span>${esc(p.text)}</span></button></li>`).join("")}
+${buckets.map((b) => `<li><button class="row" data-act="pick" data-id="${esc(b.id)}" aria-pressed="${b.id === state.selected}">${miniShape(b)}<span>${esc(b.name)}</span><small>${describeShape(b)}, ${units(b.height_mm)}</small></button></li>`).join("")}</ul>`;
 }
 
-function drawRectFromDrag(startCellX, startCellY, p) {
-  const cell = state.project.grid.cell_mm;
-  const x = edgeAwareSpan(startCellX, p.x, state.project.drawer.width_mm, cell);
-  const y = edgeAwareSpan(startCellY, p.y, state.project.drawer.depth_mm, cell);
-  return {
-    cells: { x: x.cellStart, y: y.cellStart, w: x.cells, d: y.cells },
-    body: { x: x.bodyStart, y: y.bodyStart, w: x.bodySize, d: y.bodySize },
-  };
-}
+const isSplit = (project, b) => tooBigForBed(project, b) && !!b.split?.enabled && b.split.strategy === "naive";
+const JOIN_NOTE = {
+  none: "Flat cuts with nothing to hold them. Glue the pieces, or set them side by side.",
+  room: "A piece fills the bed, so there is no room for a join there. That cut stays flat.",
+  low: "Pins and butterflies hold the floor. This bin is too low for keys on its walls.",
+  null: "Pins, butterflies and wall keys lock the pieces together. Your print files include them all.",
+};
+const joinHtml = (b) => `<div class="join">${seg("Join between the pieces", "join", [["lock", "Lock together"], ["none", "No join"]], hasJoin(b) ? "lock" : "none")}
+<p class="fine">${JOIN_NOTE[hasJoin(b) ? joinLimit(b, state.project) : "none"]}</p><button class="btn" data-act="assemble">${icon("play")}Show how it goes together</button></div>`;
 
-// Find which bucket owns a given cell (if any). Returns bucket or null.
-function bucketAtCell(cx, cy) {
-  for (let i = state.project.buckets.length - 1; i >= 0; i--) {
-    const b = state.project.buckets[i];
-    const set = bucketCellSet(b);
-    if (set.has(cellKey(cx, cy))) return b;
+function inspectHtml(b, problems) {
+  if (!b) return `<div class="empty"><h2>No bin selected</h2><p>Click a bin to change its size, or drag across empty cells to add one.</p></div>`;
+  const cell = state.project.grid.cell_mm, { w, d } = b.base_cells, body = b.body_mm;
+  const mine = problems.filter((p) => p.id === b.id).map((p) => `<p class="alert">${esc(p.text)}</p>`).join("");
+  const shaping = !desk.matches && state.view === "plan" && state.tool !== "draw";
+  const head = `<div class="head" style="align-items:center"><input class="name" data-field="name" aria-label="Bin name" value="${esc(b.name)}" maxlength="60">${shaping ? `<button class="btn dark" data-act="done">Done</button>` : iconBtn("close", "close", "Close")}</div>`;
+  if (shaping) {
+    return `${head}<p class="fine">${state.tool === "shape" ? "Tap cells to add them. Tap the bin's own cells to take them away." : "Rub over cells to remove them."}</p>${mine}`;
   }
-  return null;
+  const rect = w * d === b.cells_xy.length;
+  const height = step("Height", "height", units(b.height_mm), `${+b.height_mm.toFixed(2)} mm`);
+  const reach = reachable(state.project, b), spare = Math.round(Math.max(reach.x, reach.y));
+  const holes = b.magnet_holes || b.screw_holes;
+  return `${head}${mine}
+<div class="pair">${rect ? step("Width", "width", w, `${w * cell} mm`) + step("Depth", "depth", d, `${d * cell} mm`) : ""}${height}<button class="btn" style="height:44px" data-act="reshape">${icon("shape")}Edit shape</button></div>
+${toggle("Stacking lip", "lip", b.include_lip !== false)}${toggle("Magnet holes", "magnet", b.magnet_holes, "For 6 × 2 mm magnets")}${toggle("Screw holes", "screw", b.screw_holes, "For M3 screws")}
+${holes ? toggle("Holes in outer corners only", "corners", b.only_corners_holes) : ""}${toggle("Scoop", "scoop", b.scoop > 0, "A curved front, to slide small parts out")}
+${spare ? toggle("Reach the drawer edge", "reach", isReaching(state.project, b), `Widens the bin to use the ${spare} mm gap`) : ""}
+${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split", isSplit(state.project, b)) : ""}${isSplit(state.project, b) ? joinHtml(b) : ""}
+<details><summary>Exact size${icon("down")}</summary><div class="fields two">${num("Bin height", "height", b.height_mm)}${b.scoop > 0 ? num("Scoop size", "scoop", b.scoop * 100, "%") : ""}
+${num("From left", "body.x", body.x)}${num("From back", "body.y", body.y)}${num("Outside width", "body.w", body.w)}${num("Outside depth", "body.d", body.d)}</div></details>
+<div class="acts">${[["turn", "Turn"], ["copy", "Copy"], ["del", "Delete"]].map(([a, t]) => `<button class="btn" data-act="${a}">${icon(a)}${t}</button>`).join("")}</div>
+<div class="acts" style="margin-bottom:12px"><button class="btn" data-act="bambu">Save for Bambu Studio</button><button class="btn" data-act="stl">Save STL</button></div>`;
 }
 
-// ---------- Undo / Redo ----------
-function snapshot() {
-  state.undo.push(JSON.stringify(state.project));
-  if (state.undo.length > 50) state.undo.shift();
-  state.redo.length = 0;
-}
-function undo() {
-  if (!state.undo.length) return;
-  state.redo.push(JSON.stringify(state.project));
-  state.project = JSON.parse(state.undo.pop());
-  hydrateAllBuckets();
-  syncToolbarFromProject();
-  render();
-}
-function redo() {
-  if (!state.redo.length) return;
-  state.undo.push(JSON.stringify(state.project));
-  state.project = JSON.parse(state.redo.pop());
-  hydrateAllBuckets();
-  syncToolbarFromProject();
-  render();
-}
+const HINT = {
+  draw: "Drag across empty cells to add a bin. Drag a bin to move it.",
+  shape: "Paint cells to make any shape, or to extend a bin.",
+  erase: "Rub over cells to remove them.",
+};
 
-function hydrateAllBuckets() {
-  for (const b of state.project.buckets) hydrateBucketCells(b);
-}
-
-// ---------- Render ----------
+let shown;
 function render() {
-  while (editor.firstChild) editor.removeChild(editor.firstChild);
-
-  const cell = state.project.grid.cell_mm;
-  const drawerW = state.project.drawer.width_mm;
-  const drawerD = state.project.drawer.depth_mm;
-  const wallMm = DRAWER_WALL_MM;
-
-  const totalW = drawerW + 2 * wallMm;
-  const totalD = drawerD + 2 * wallMm;
-  const W = mmToPx(drawerW);
-  const D = mmToPx(drawerD);
-  const TW = mmToPx(totalW);
-  const TD = mmToPx(totalD);
-  const WALL = mmToPx(wallMm);
-
-  editor.setAttribute("width", TW);
-  editor.setAttribute("height", TD);
-  editor.setAttribute("viewBox", `0 0 ${TW} ${TD}`);
-
-  // Drawer body (walls)
-  const outer = document.createElementNS(SVG_NS, "rect");
-  outer.setAttribute("class", "drawer-walls");
-  outer.setAttribute("x", 0);
-  outer.setAttribute("y", 0);
-  outer.setAttribute("width", TW);
-  outer.setAttribute("height", TD);
-  outer.setAttribute("rx", mmToPx(8));
-  editor.appendChild(outer);
-
-  // Interior group: shift content by drawer wall thickness so cell coords
-  // match svgPoint() output (which subtracts DRAWER_WALL_MM).
-  const interior = document.createElementNS(SVG_NS, "g");
-  interior.setAttribute("transform", `translate(${WALL},${WALL})`);
-  editor.appendChild(interior);
-
-  // Drawer interior background
-  const inside = document.createElementNS(SVG_NS, "rect");
-  inside.setAttribute("class", "drawer-interior");
-  inside.setAttribute("x", 0);
-  inside.setAttribute("y", 0);
-  inside.setAttribute("width", W);
-  inside.setAttribute("height", D);
-  interior.appendChild(inside);
-
-  // Grid lines
-  for (let x = 0; x <= drawerW + 0.001; x += cell) {
-    const line = document.createElementNS(SVG_NS, "line");
-    line.setAttribute("class", "grid-line");
-    line.setAttribute("x1", mmToPx(x));
-    line.setAttribute("x2", mmToPx(x));
-    line.setAttribute("y1", 0);
-    line.setAttribute("y2", D);
-    interior.appendChild(line);
-  }
-  for (let y = 0; y <= drawerD + 0.001; y += cell) {
-    const line = document.createElementNS(SVG_NS, "line");
-    line.setAttribute("class", "grid-line");
-    line.setAttribute("x1", 0);
-    line.setAttribute("x2", W);
-    line.setAttribute("y1", mmToPx(y));
-    line.setAttribute("y2", mmToPx(y));
-    interior.appendChild(line);
-  }
-
-  // Drawer outline (interior)
-  const outline = document.createElementNS(SVG_NS, "rect");
-  outline.setAttribute("class", "drawer-outline");
-  outline.setAttribute("x", 0);
-  outline.setAttribute("y", 0);
-  outline.setAttribute("width", W);
-  outline.setAttribute("height", D);
-  interior.appendChild(outline);
-
-  // Buckets
-  validateThenDraw(interior);
-
-  // Hit layer (transparent, on top of grid but underneath buckets we want
-  // to capture mousedowns on empty cells). We attach mousedown on `editor`
-  // but svgPoint converts to interior-local coords.
+  if (state.selected && !bin()) state.selected = null;
+  const { project, view, tool } = state;
+  const b = bin(), problems = findProblems(project);
+  $("app").className = `tool-${tool}${b ? " has-bin" : ""}${view === "3d" ? " is-3d" : ""}`;
+  fill($("top"), `<h1 style="min-width:0;font-size:inherit"><button id="title" data-act="menu" aria-haspopup="dialog"><span>${esc(project.name)}</span>${icon("down")}</button></h1><div class="gap"></div>
+${iconBtn("undo", "undo", "Undo", !state.undo.length)}${iconBtn("redo", "redo", "Redo", !state.redo.length)}<div class="desk">${viewSeg()}</div><button class="btn hot desk" data-act="print">Print files</button>`);
+  fill($("foot"), `${viewSeg()}<button class="btn hot" data-act="print">Print files</button>`);
+  fill($("left"), leftHtml(problems));
+  // A new subject starts at the top of its panel.
+  const subject = state.selected ?? (project.buckets.length ? "list" : "empty");
+  if (subject !== shown) { $("left").scrollTop = 0; $("right").scrollTop = 0; shown = subject; }
+  fill($("inspect"), inspectHtml(b, problems));
+  $("tools").classList.toggle("scope", view === "3d");
+  fill($("tools"), view === "3d"
+    ? (b ? seg("Show", "scope", [["bin", "This bin"], ["drawer", "Whole drawer"]], state.scope) : "")
+    : `${seg("Tool", "tool", [["draw", "Draw", "draw"], ["shape", "Shape", "shape"], ["erase", "Erase", "erase"]], tool)}<p class="desk">${HINT[tool]}</p>`);
+  $("plan").hidden = view !== "plan";
+  $("space").hidden = view === "plan";
+  if (view !== "3d" || state.scope !== "bin" || !b || !isSplit(project, b) || building.id !== b.id) stopBuilding();
+  $("mini3d").hidden = !(desk.matches && b && view === "plan");
+  if (view === "plan") renderPlan(problems);
+  if (view === "3d" || !$("mini3d").hidden) schedule3d();
 }
 
-async function validateThenDraw(group) {
-  const issues = await runValidate();
-  const issuesByBucket = {};
-  for (const it of issues) {
-    if (!it.bucket_id) continue;
-    (issuesByBucket[it.bucket_id] ||= []).push(it);
-  }
-
-  for (const b of state.project.buckets) {
-    drawBucket(group, b, !!issuesByBucket[b.id]);
-  }
-
-  renderIssuesPanel(issues);
-}
-
-function drawBucket(group, b, invalid) {
-  const cell = state.project.grid.cell_mm;
-  const selected = state.selectedId === b.id;
-
-  // Each occupied cell as its own rounded rect.
-  for (const [cx, cy] of b.cells_xy || []) {
-    const r = document.createElementNS(SVG_NS, "rect");
-    r.setAttribute("class", "bucket-cell" + (selected ? " selected" : "") + (invalid ? " bucket-invalid" : ""));
-    r.setAttribute("x", mmToPx(cx * cell));
-    r.setAttribute("y", mmToPx(cy * cell));
-    r.setAttribute("width", mmToPx(cell));
-    r.setAttribute("height", mmToPx(cell));
-    r.setAttribute("rx", mmToPx(2));
-    r.dataset.id = b.id;
-    r.dataset.cx = cx;
-    r.dataset.cy = cy;
-    r.addEventListener("mousedown", (e) => onBucketCellMouseDown(e, b, cx, cy));
-    group.appendChild(r);
-  }
-
-  // Body outline (mm-bbox).
-  if (b.body_mm.w > 0 && b.body_mm.d > 0) {
-    const body = document.createElementNS(SVG_NS, "rect");
-    body.setAttribute("class", "bucket-body" + (selected ? " selected" : ""));
-    body.setAttribute("x", mmToPx(b.body_mm.x));
-    body.setAttribute("y", mmToPx(b.body_mm.y));
-    body.setAttribute("width", mmToPx(b.body_mm.w));
-    body.setAttribute("height", mmToPx(b.body_mm.d));
-    body.setAttribute("rx", mmToPx(b.corner_radius_mm || 0));
-    group.appendChild(body);
-  }
-
-  if (selected && b.split?.enabled && b.split?.strategy === "naive") {
-    drawNaiveSplitPreview(group, b);
-  }
-
-  // Move handle in centroid of cells (always rendered, so user can grab it
-  // to translate the bucket regardless of tool mode).
-  if ((b.cells_xy || []).length > 0) {
-    let sx = 0, sy = 0;
-    for (const [cx, cy] of b.cells_xy) { sx += cx + 0.5; sy += cy + 0.5; }
-    const cx = sx / b.cells_xy.length;
-    const cy = sy / b.cells_xy.length;
-    const handle = document.createElementNS(SVG_NS, "g");
-    handle.setAttribute("class", "move-handle" + (selected ? " selected" : ""));
-    handle.setAttribute("transform", `translate(${mmToPx(cx * cell)},${mmToPx(cy * cell)})`);
-    const ring = document.createElementNS(SVG_NS, "circle");
-    ring.setAttribute("r", 11);
-    handle.appendChild(ring);
-    const cross = document.createElementNS(SVG_NS, "path");
-    cross.setAttribute("d", "M-5,0 L5,0 M0,-5 L0,5");
-    cross.setAttribute("class", "move-handle-cross");
-    handle.appendChild(cross);
-    handle.addEventListener("mousedown", (e) => onMoveHandleMouseDown(e, b));
-    group.appendChild(handle);
-  }
-}
-
-function drawNaiveSplitPreview(group, b) {
-  const bedX = state.project.printer.bed_x_mm;
-  const bedY = state.project.printer.bed_y_mm;
-  if (bedX <= 0 || bedY <= 0) return;
-
-  const cell = state.project.grid.cell_mm;
-  const xRanges = splitAxisOnBaseCells({
-    baseStart: b.base_cells.x,
-    baseCount: b.base_cells.w,
-    bodyStart: b.body_mm.x,
-    bodySize: b.body_mm.w,
-    bedSize: bedX,
-    cell,
-  });
-  const yRanges = splitAxisOnBaseCells({
-    baseStart: b.base_cells.y,
-    baseCount: b.base_cells.d,
-    bodyStart: b.body_mm.y,
-    bodySize: b.body_mm.d,
-    bedSize: bedY,
-    cell,
-  });
-
-  for (let i = 1; i < xRanges.length; i += 1) {
-    const x = xRanges[i].bodyStart;
-    const line = document.createElementNS(SVG_NS, "line");
-    line.setAttribute("class", "split-line");
-    line.setAttribute("x1", mmToPx(x));
-    line.setAttribute("x2", mmToPx(x));
-    line.setAttribute("y1", mmToPx(b.body_mm.y));
-    line.setAttribute("y2", mmToPx(b.body_mm.y + b.body_mm.d));
-    group.appendChild(line);
-  }
-
-  for (let i = 1; i < yRanges.length; i += 1) {
-    const y = yRanges[i].bodyStart;
-    const line = document.createElementNS(SVG_NS, "line");
-    line.setAttribute("class", "split-line");
-    line.setAttribute("x1", mmToPx(b.body_mm.x));
-    line.setAttribute("x2", mmToPx(b.body_mm.x + b.body_mm.w));
-    line.setAttribute("y1", mmToPx(y));
-    line.setAttribute("y2", mmToPx(y));
-    group.appendChild(line);
-  }
-}
-
-function splitAxisOnBaseCells({ baseStart, baseCount, bodyStart, bodySize, bedSize, cell }) {
-  const maxCells = Math.max(1, Math.floor(bedSize / cell));
-  const bodyEnd = bodyStart + bodySize;
-  const ranges = [];
-  let cursor = baseStart;
-  const baseEnd = baseStart + baseCount;
-
-  while (cursor < baseEnd) {
-    const remaining = baseEnd - cursor;
-    let chosen = null;
-    for (let cells = Math.min(maxCells, remaining); cells >= 1; cells -= 1) {
-      const nextCursor = cursor + cells;
-      const partBodyStart = cursor === baseStart ? bodyStart : cursor * cell;
-      const partBodyEnd = nextCursor === baseEnd ? bodyEnd : nextCursor * cell;
-      const partBodySize = partBodyEnd - partBodyStart;
-      if (partBodySize <= bedSize) {
-        chosen = { baseStart: cursor, cells, bodyStart: partBodyStart, bodySize: partBodySize };
-        break;
-      }
-    }
-    if (!chosen) return [];
-    ranges.push(chosen);
-    cursor += chosen.cells;
-  }
-
-  return ranges;
-}
-
-// ---------- Validate ----------
-async function runValidate() {
-  try {
-    return validateProject(state.project);
-  } catch (e) {
-    console.error(e);
-    return [];
-  }
-}
-
-function renderIssuesPanel(issues) {
-  const ul = document.getElementById("issues");
-  ul.innerHTML = "";
-  for (const i of issues) {
-    const li = document.createElement("li");
-    li.className = i.severity;
-    li.textContent = `[${i.severity}] ${i.code}: ${i.message}`;
-    ul.appendChild(li);
-  }
-}
-
-// ---------- Interaction ----------
-let dragState = null;
-
-editor.addEventListener("mousedown", (e) => {
-  // Drag-rect / paint on empty space. Bucket cells / handles handle their own
-  // mousedown events (which call stopPropagation).
-  const p = svgPoint(e);
-  const { cx, cy } = pointToCell(p);
-  const cell = state.project.grid.cell_mm;
-
-  if (state.tool === "box") {
-    const startCx = startCellForDraw(p.x, state.project.drawer.width_mm, cell);
-    const startCy = startCellForDraw(p.y, state.project.drawer.depth_mm, cell);
-    selectBucket(null);
-    dragState = { kind: "box-draw", startCellX: startCx, startCellY: startCy, draftEl: null };
-  } else if (state.tool === "path") {
-    // Start a new bucket with this cell, then paint adjacent cells as drag.
-    if (cx < 0 || cy < 0) return;
-    snapshot();
-    const id = `bucket-${Date.now()}`;
-    const base = { x: cx, y: cy, w: 1, d: 1 };
-    const body = { x: cx * cell, y: cy * cell, w: cell, d: cell };
-    const b = defaultBucket(id, base, body, state.project.defaults);
-    state.project.buckets.push(b);
-    selectBucket(id);
-    dragState = { kind: "path-paint", bucketId: id };
-    render();
-  }
-});
-
-editor.addEventListener("mousemove", (e) => {
-  if (!dragState) return;
-  const p = svgPoint(e);
-  const cell = state.project.grid.cell_mm;
-
-  if (dragState.kind === "box-draw") {
-    const draft = drawRectFromDrag(dragState.startCellX, dragState.startCellY, p);
-    if (!dragState.draftEl) {
-      dragState.draftEl = document.createElementNS(SVG_NS, "rect");
-      dragState.draftEl.setAttribute("class", "draft");
-      // Append draft into the interior group (last <g> child of editor).
-      const group = editor.querySelector("g");
-      group.appendChild(dragState.draftEl);
-    }
-    dragState.draftEl.setAttribute("x", mmToPx(draft.body.x));
-    dragState.draftEl.setAttribute("y", mmToPx(draft.body.y));
-    dragState.draftEl.setAttribute("width", mmToPx(draft.body.w));
-    dragState.draftEl.setAttribute("height", mmToPx(draft.body.d));
-    dragState.cells = draft.cells;
-    dragState.body = draft.body;
-  } else if (dragState.kind === "path-paint" || dragState.kind === "path-extend") {
-    const { cx, cy } = pointToCell(p);
-    if (cx < 0 || cy < 0) return;
-    const b = state.project.buckets.find((x) => x.id === dragState.bucketId);
-    if (!b) return;
-    const set = bucketCellSet(b);
-    if (set.has(cellKey(cx, cy))) return;
-    // Don't paint into a cell already owned by another bucket (avoid overlap).
-    const owner = bucketAtCell(cx, cy);
-    if (owner && owner.id !== b.id) return;
-    b.cells_xy.push([cx, cy]);
-    recomputeBoundsFromCells(b, cell);
-    render();
-  } else if (dragState.kind === "move-bucket") {
-    const dx = p.x - dragState.startX;
-    const dy = p.y - dragState.startY;
-    const dxCells = Math.round(dx / cell);
-    const dyCells = Math.round(dy / cell);
-    const targetDx = dxCells - dragState.appliedDx;
-    const targetDy = dyCells - dragState.appliedDy;
-    if (targetDx === 0 && targetDy === 0) return;
-    const b = state.project.buckets.find((x) => x.id === dragState.bucketId);
-    if (!b) return;
-    translateBucketCells(b, targetDx, targetDy, cell);
-    dragState.appliedDx = dxCells;
-    dragState.appliedDy = dyCells;
-    render();
-  } else if (dragState.kind === "erase-drag") {
-    const { cx, cy } = pointToCell(p);
-    const key = cellKey(cx, cy);
-    if (dragState.lastKey === key) return;
-    dragState.lastKey = key;
-    eraseCellAt(cx, cy);
-  }
-});
-
-window.addEventListener("mouseup", () => {
-  if (!dragState) return;
-  if (dragState.kind === "box-draw" && dragState.cells) {
-    snapshot();
-    const cell = state.project.grid.cell_mm;
-    const c = dragState.cells;
-    const body = dragState.body || { x: c.x * cell, y: c.y * cell, w: c.w * cell, d: c.d * cell };
-    const id = `bucket-${Date.now()}`;
-    const b = defaultBucket(id, c, body, state.project.defaults);
-    state.project.buckets.push(b);
-    selectBucket(id);
-  }
-  if (dragState.draftEl) dragState.draftEl.remove();
-  if (dragState.kind === "move-bucket") syncPropsPanel();
-  dragState = null;
-  render();
-});
-
-function onBucketCellMouseDown(e, b, cx, cy) {
-  e.stopPropagation();
-  const cell = state.project.grid.cell_mm;
-  if (state.tool === "erase") {
-    snapshot();
-    eraseCellAt(cx, cy);
-    dragState = { kind: "erase-drag", lastKey: cellKey(cx, cy) };
-    return;
-  }
-  selectBucket(b.id);
-  if (state.tool === "path") {
-    snapshot();
-    dragState = { kind: "path-extend", bucketId: b.id };
-  }
-  render();
-}
-
-function onMoveHandleMouseDown(e, b) {
-  e.stopPropagation();
-  selectBucket(b.id);
-  snapshot();
-  const p = svgPoint(e);
-  dragState = {
-    kind: "move-bucket",
-    bucketId: b.id,
-    startX: p.x, startY: p.y,
-    appliedDx: 0, appliedDy: 0,
-  };
-  render();
-}
-
-function eraseCellAt(cx, cy) {
-  const cell = state.project.grid.cell_mm;
-  const owner = bucketAtCell(cx, cy);
-  if (!owner) return;
-  owner.cells_xy = owner.cells_xy.filter(([x, y]) => !(x === cx && y === cy));
-  if (owner.cells_xy.length === 0) {
-    state.project.buckets = state.project.buckets.filter((x) => x.id !== owner.id);
-    if (state.selectedId === owner.id) selectBucket(null);
-  } else {
-    recomputeBoundsFromCells(owner, cell);
-  }
-  render();
-}
-
-function selectBucket(id) {
-  state.selectedId = id;
-  syncPropsPanel();
-}
-
-// ---------- Properties panel ----------
-function syncPropsPanel() {
-  const noSel = document.getElementById("noSelection");
-  const props = document.getElementById("bucketProps");
-  const b = state.project.buckets.find((x) => x.id === state.selectedId);
-  if (!b) { noSel.hidden = false; props.hidden = true; return; }
-  noSel.hidden = true; props.hidden = false;
-  document.getElementById("propName").value = b.name;
-  document.getElementById("propHeight").value = b.height_mm;
-  document.getElementById("propWall").value = b.wall_thickness_mm;
-  document.getElementById("propFloor").value = b.floor_thickness_mm;
-  document.getElementById("propRadius").value = b.corner_radius_mm;
-  document.getElementById("propBaseX").value = b.base_cells.x;
-  document.getElementById("propBaseY").value = b.base_cells.y;
-  document.getElementById("propBaseW").value = b.base_cells.w;
-  document.getElementById("propBaseD").value = b.base_cells.d;
-  document.getElementById("propBodyX").value = b.body_mm.x;
-  document.getElementById("propBodyY").value = b.body_mm.y;
-  document.getElementById("propBodyW").value = b.body_mm.w;
-  document.getElementById("propBodyD").value = b.body_mm.d;
-  document.getElementById("propNaiveSplit").checked = !!b.split?.enabled && b.split?.strategy === "naive";
-  document.getElementById("propIncludeLip").checked = b.include_lip !== false;
-  document.getElementById("propMagnetHoles").checked = !!b.magnet_holes;
-  document.getElementById("propScrewHoles").checked = !!b.screw_holes;
-  document.getElementById("propOnlyCornersHoles").checked = !!b.only_corners_holes;
-  document.getElementById("propScoop").value = b.scoop ?? 0;
-  document.getElementById("propStyleTab").value = String(b.style_tab ?? 5);
-}
-
-function bindPropInput(id, fn) {
-  document.getElementById(id).addEventListener("change", (e) => {
-    const b = state.project.buckets.find((x) => x.id === state.selectedId);
-    if (!b) return;
-    snapshot();
-    fn(b, e.target.value);
-    render();
-  });
-}
-bindPropInput("propName", (b, v) => (b.name = v));
-bindPropInput("propHeight", (b, v) => (b.height_mm = +v));
-bindPropInput("propWall", (b, v) => (b.wall_thickness_mm = +v));
-bindPropInput("propFloor", (b, v) => (b.floor_thickness_mm = +v));
-bindPropInput("propRadius", (b, v) => (b.corner_radius_mm = +v));
-bindPropInput("propBodyX", (b, v) => (b.body_mm.x = +v));
-bindPropInput("propBodyY", (b, v) => (b.body_mm.y = +v));
-bindPropInput("propBodyW", (b, v) => (b.body_mm.w = +v));
-bindPropInput("propBodyD", (b, v) => (b.body_mm.d = +v));
-
-function bindCheckbox(id, fn) {
-  document.getElementById(id).addEventListener("change", (e) => {
-    const b = state.project.buckets.find((x) => x.id === state.selectedId);
-    if (!b) return;
-    snapshot();
-    fn(b, e.target.checked);
-    render();
-  });
-}
-bindCheckbox("propIncludeLip", (b, v) => (b.include_lip = v));
-bindCheckbox("propMagnetHoles", (b, v) => (b.magnet_holes = v));
-bindCheckbox("propScrewHoles", (b, v) => (b.screw_holes = v));
-bindCheckbox("propOnlyCornersHoles", (b, v) => (b.only_corners_holes = v));
-bindPropInput("propScoop", (b, v) => (b.scoop = Math.max(0, Math.min(1, +v))));
-bindPropInput("propStyleTab", (b, v) => (b.style_tab = +v));
-
-// Base x/y translates the fitted body. A base width/depth change rebuilds a
-// filled rectangle of the requested size.
-function bindBaseBbox(id, fn) {
-  document.getElementById(id).addEventListener("change", (e) => {
-    const b = state.project.buckets.find((x) => x.id === state.selectedId);
-    if (!b) return;
-    snapshot();
-    const cell = state.project.grid.cell_mm;
-    fn(b, +e.target.value, cell);
-    syncPropsPanel();
-    render();
-  });
-}
-bindBaseBbox("propBaseX", (b, v, cell) => translateBucketCells(b, v - b.base_cells.x, 0, cell));
-bindBaseBbox("propBaseY", (b, v, cell) => translateBucketCells(b, 0, v - b.base_cells.y, cell));
-bindBaseBbox("propBaseW", (b, v, cell) => fillRect(b, b.base_cells.x, b.base_cells.y, Math.max(1, v), b.base_cells.d, cell));
-bindBaseBbox("propBaseD", (b, v, cell) => fillRect(b, b.base_cells.x, b.base_cells.y, b.base_cells.w, Math.max(1, v), cell));
-
-function fillRect(b, x, y, w, d, cellMm) {
-  const cells = [];
-  for (let dx = 0; dx < w; dx++) for (let dy = 0; dy < d; dy++) cells.push([x + dx, y + dy]);
-  b.cells_xy = cells;
-  recomputeBoundsFromCells(b, cellMm);
-}
-
-document.getElementById("propNaiveSplit").addEventListener("change", (e) => {
-  const b = state.project.buckets.find((x) => x.id === state.selectedId);
-  if (!b) return;
-  snapshot();
-  b.split = b.split || { enabled: false, strategy: "auto", parts: [] };
-  b.split.enabled = e.target.checked;
-  b.split.strategy = e.target.checked ? "naive" : "auto";
-  b.split.parts = [];
-  render();
-});
-
-const GRIDFINITY_DEFAULTS = {
-  height_mm: 42,
-  wall_thickness_mm: 0.95,
-  floor_thickness_mm: 0.7,
-  corner_radius_mm: 3.75,
+// ---------- plan ----------
+const svg = $("svg");
+const home = () => {
+  const { width_mm: w, depth_mm: d } = state.project.drawer;
+  return { x: -FRAME, y: -FRAME, w: w + 2 * FRAME, h: d + 2 * FRAME };
 };
 
-document.getElementById("previewStl").addEventListener("click", async () => {
-  const b = state.project.buckets.find((x) => x.id === state.selectedId);
-  if (!b) { alert("Select a bucket to preview."); return; }
-  try {
-    assertRectangularBuckets([b]);
-    await withProgress("Rendering preview…", async () => {
-      void warmPreview();
-      const stl = await generateBucketStl(b, state.project);
-      await openPreview(stl, b.name || b.id);
-    });
-  } catch (err) { console.error(err); alert("Preview failed: " + err.message); }
-});
+let lastProblems = [];
+function renderPlan(problems = lastProblems) {
+  lastProblems = problems;
+  const full = home(), box = state.zoom ?? full;
+  $("plan").style.setProperty("--ratio", full.h / full.w);
+  svg.setAttribute("viewBox", `${box.x} ${box.y} ${box.w} ${box.h}`);
+  svg.setAttribute("class", state.tool);
+  const px = Math.min((svg.clientWidth || 366) / box.w, (svg.clientHeight || 310) / box.h);
+  svg.innerHTML = planSvg(state.project, { selectedId: state.selected, px, bad: new Set(problems.filter((p) => p.stop).map((p) => p.id)) });
+  $("fit").hidden = !state.zoom;
+}
+new ResizeObserver(() => state.view === "plan" && !gesture && renderPlan()).observe($("plan"));
 
-document.getElementById("previewAll").addEventListener("click", async () => {
-  if (!state.project.buckets.length) { alert("No buckets to preview."); return; }
-  try {
-    assertRectangularBuckets(state.project.buckets);
-    await withProgress("Rendering preview...", async () => {
-      void warmPreview();
-      const items = [];
-      for (const bucket of state.project.buckets) {
-        items.push({
-          bytes: await generateBucketStl(bucket, state.project),
-          label: bucket.name || bucket.id,
-          x: bucket.body_mm.x,
-          y: -bucket.body_mm.y,
-          z: 0,
-          mirrorY: true,
-        });
-      }
-      await openPreviewScene(items, "All buckets");
-    });
-  } catch (err) { console.error(err); alert("Preview all failed: " + err.message); }
-});
+function point(e) {
+  const m = svg.getScreenCTM();
+  return m ? { x: (e.clientX - m.e) / m.a, y: (e.clientY - m.f) / m.d } : { x: 0, y: 0 };
+}
+const cellOf = (p) => { const c = state.project.grid.cell_mm; return [Math.floor(p.x / c), Math.floor(p.y / c)]; };
+const inGrid = ([x, y]) => { const g = gridSize(state.project); return x >= 0 && y >= 0 && x < g.cols && y < g.rows; };
+const clampCell = ([x, y]) => { const g = gridSize(state.project); return [Math.max(0, Math.min(g.cols - 1, x)), Math.max(0, Math.min(g.rows - 1, y))]; };
 
-document.getElementById("setGridfinityDefaults").addEventListener("click", () => {
-  const b = state.project.buckets.find((x) => x.id === state.selectedId);
-  if (!b) return;
-  snapshot();
-  const cell = state.project.grid.cell_mm;
-  const clearance = state.project.grid.clearance_mm || 0;
-  b.body_mm = {
-    x: b.base_cells.x * cell + clearance,
-    y: b.base_cells.y * cell + clearance,
-    w: b.base_cells.w * cell - 2 * clearance,
-    d: b.base_cells.d * cell - 2 * clearance,
-  };
-  Object.assign(b, GRIDFINITY_DEFAULTS);
-  syncPropsPanel();
-  render();
-});
+const fingers = new Map();
+let gesture = null, pinch = null;
 
-document.getElementById("resetBody").addEventListener("click", () => {
-  const b = state.project.buckets.find((x) => x.id === state.selectedId);
-  if (!b) return;
-  snapshot();
-  const cell = state.project.grid.cell_mm;
-  b.body_mm = {
-    x: b.base_cells.x * cell, y: b.base_cells.y * cell,
-    w: b.base_cells.w * cell, d: b.base_cells.d * cell,
-  };
-  syncPropsPanel(); render();
-});
-
-document.getElementById("rotateLeft").addEventListener("click", () => rotateSelected(-1));
-document.getElementById("rotateRight").addEventListener("click", () => rotateSelected(1));
-document.getElementById("deleteBucket").addEventListener("click", () => {
-  if (!state.selectedId) return;
-  snapshot();
-  state.project.buckets = state.project.buckets.filter((b) => b.id !== state.selectedId);
-  selectBucket(null);
-  render();
-});
-
-function rotateSelected(dir) {
-  const b = state.project.buckets.find((x) => x.id === state.selectedId);
-  if (!b) return;
-  snapshot();
-  rotateBucketCells90(b, state.project.grid.cell_mm, dir);
-  syncPropsPanel();
-  render();
+function draft(cells, ok) {
+  const el = $("draft"), c = state.project.grid.cell_mm;
+  if (!cells) { el.removeAttribute("d"); return; }
+  const [x, y, w, d] = cells;
+  el.setAttribute("d", roundPath([[x * c, y * c], [(x + w) * c, y * c], [(x + w) * c, (y + d) * c], [x * c, (y + d) * c]].map(([a, b]) => [a, b]), 4));
+  el.setAttribute("class", ok ? "" : "no");
 }
 
-// ---------- Toolbar ----------
-function bindNumberInput(id, fn) {
-  document.getElementById(id).addEventListener("change", (e) => {
-    snapshot();
-    fn(+e.target.value);
-    render();
-  });
-}
-bindNumberInput("drawerW", (v) => (state.project.drawer.width_mm = v));
-bindNumberInput("drawerD", (v) => (state.project.drawer.depth_mm = v));
-bindNumberInput("drawerH", (v) => (state.project.drawer.height_mm = v));
-bindNumberInput("gridSize", (v) => (state.project.grid.cell_mm = v));
-bindNumberInput("bedX", (v) => (state.project.printer.bed_x_mm = v));
-bindNumberInput("bedY", (v) => (state.project.printer.bed_y_mm = v));
-
-document.getElementById("snapToggle").addEventListener("click", (e) => {
-  state.snap = !state.snap;
-  e.target.textContent = `Snap: ${state.snap ? "ON" : "OFF"}`;
-  e.target.classList.toggle("active", state.snap);
-});
-
-document.getElementById("undoBtn").addEventListener("click", undo);
-document.getElementById("redoBtn").addEventListener("click", redo);
-
-document.querySelectorAll("#tools button").forEach((btn) => {
-  btn.addEventListener("click", () => {
-    document.querySelectorAll("#tools button").forEach((b) => b.classList.remove("active"));
-    btn.classList.add("active");
-    state.tool = btn.dataset.tool;
-    render();
-  });
-});
-
-// ---------- Export / Import ----------
-document.getElementById("exportJson").addEventListener("click", () => {
-  const blob = new Blob([JSON.stringify(state.project, null, 2)], { type: "application/json" });
-  triggerDownload(blob, "gridfinity-project.json");
-});
-
-async function renderBucketAll(bucket, project) {
-  let parts = [bucket];
-  if (bucket.split && bucket.split.enabled && bucket.split.strategy === "naive") {
-    parts = naiveSplitBucket(bucket, project);
-  }
+// Cells between two points, so a fast swipe leaves no gaps.
+function between([x0, y0], [x1, y1]) {
   const out = [];
-  for (const p of parts) {
-    const stl = await generateBucketStl(p, project);
-    const filename = parts.length === 1 ? `${p.id}.stl` : `${bucket.id}/${p.id}.stl`;
-    out.push({ name: filename, bytes: stl });
+  let x = x0, y = y0;
+  while (x !== x1 || y !== y1) {
+    if (Math.abs(x1 - x) >= Math.abs(y1 - y)) x += Math.sign(x1 - x); else y += Math.sign(y1 - y);
+    out.push([x, y]);
   }
   return out;
 }
 
-function setStatus(text, kind) {
-  const el = document.getElementById("status");
-  if (!el) return;
-  if (!text) { el.classList.remove("visible", "busy", "ok"); el.textContent = ""; return; }
-  el.textContent = text;
-  el.className = "visible " + (kind || "busy");
-}
-
-async function withProgress(label, fn) {
-  const btn = document.activeElement;
-  const orig = btn && btn.textContent;
-  if (btn && btn.tagName === "BUTTON") { btn.textContent = label; btn.disabled = true; }
-  setStatus(label, "busy");
-  try {
-    const result = await fn();
-    setStatus("Done", "ok");
-    setTimeout(() => setStatus(""), 1800);
-    return result;
-  } catch (err) {
-    setStatus("");
-    throw err;
-  } finally {
-    if (btn && btn.tagName === "BUTTON") { btn.textContent = orig; btn.disabled = false; }
+function paint(cells) {
+  const { project } = state;
+  for (const [x, y] of cells) {
+    if (!inGrid([x, y])) continue;
+    if (state.tool === "erase" || gesture.take) eraseCell(project, x, y);
+    else if (bin()) growBin(project, bin(), x, y);
   }
+  if (state.selected && !bin()) state.selected = null;
+  renderPlan(findProblems(project));
 }
 
-document.getElementById("exportStl").addEventListener("click", async () => {
-  if (!state.project.buckets.length) { alert("No buckets to export."); return; }
-  const selectedId = state.selectedId;
-  try {
-    const project = cloneProject(state.project);
-    const buckets = selectedId
-      ? project.buckets.filter((b) => b.id === selectedId)
-      : project.buckets;
-    assertRectangularBuckets(buckets);
-    await withProgress("Rendering…", async () => {
-      const exports = [];
-      for (const b of buckets) exports.push(...(await renderBucketAll(b, project)));
-      if (exports.length === 1) {
-        triggerDownload(new Blob([exports[0].bytes], { type: "model/stl" }), exports[0].name);
-      } else {
-        const zip = new JSZip();
-        for (const e of exports) zip.file(e.name, e.bytes);
-        triggerDownload(await zip.generateAsync({ type: "blob" }), "buckets.zip");
-      }
-    });
-  } catch (err) { console.error(err); alert("Export failed: " + err.message); }
-});
-
-document.getElementById("exportBaseplate").addEventListener("click", async () => {
-  try {
-    await withProgress("Rendering baseplate…", async () => {
-      const cell = state.project.grid.cell_mm;
-      const gridW = Math.floor(state.project.drawer.width_mm / cell);
-      const gridD = Math.floor(state.project.drawer.depth_mm / cell);
-      if (gridW <= 0 || gridD <= 0) { alert("Drawer too small for any baseplate cell"); return; }
-
-      const xSpans = balancedBaseplateAxisCells(gridW, state.project.printer.bed_x_mm, cell);
-      const ySpans = balancedBaseplateAxisCells(gridD, state.project.printer.bed_y_mm, cell);
-
-      const shapeCounts = new Map();
-      for (const tileD of ySpans) {
-        for (const tileW of xSpans) {
-          const key = `${tileW}x${tileD}`;
-          shapeCounts.set(key, { tileW, tileD, count: (shapeCounts.get(key)?.count || 0) + 1 });
-        }
-      }
-      const shapes = [...shapeCounts.values()].sort((a, b) => (b.tileW * b.tileD) - (a.tileW * a.tileD) || a.tileW - b.tileW || a.tileD - b.tileD);
-      const exports = [];
-      for (const shape of shapes) {
-        const stl = await generateBaseplateStl(state.project, {
-          gridW: shape.tileW, gridD: shape.tileD,
-          stylePlate: 0, styleHole: 0, enableMagnet: false,
-        });
-        for (let i = 1; i <= shape.count; i++) {
-          const single = shapes.length === 1 && shape.count === 1;
-          const name = single ? "baseplate.stl" : `baseplate-${shape.tileW}x${shape.tileD}-copy-${String(i).padStart(3, "0")}.stl`;
-          exports.push({ name, bytes: stl });
-        }
-      }
-      if (exports.length === 1) {
-        triggerDownload(new Blob([exports[0].bytes], { type: "model/stl" }), exports[0].name);
-      } else {
-        const zip = new JSZip();
-        for (const e of exports) zip.file(e.name, e.bytes);
-        triggerDownload(await zip.generateAsync({ type: "blob" }), "baseplate.zip");
-      }
-    });
-  } catch (err) { console.error(err); alert("Baseplate export failed: " + err.message); }
-});
-
-document.getElementById("exportBundle").addEventListener("click", async () => {
-  try {
-    // The manifest and every mesh belong to the same click-time project.
-    const project = cloneProject(state.project);
-    assertRectangularBuckets(project.buckets);
-    await withProgress("Rendering bundle…", async () => {
-      const zip = new JSZip();
-      zip.file("project.json", JSON.stringify(project, null, 2));
-      for (const b of project.buckets) {
-        for (const e of await renderBucketAll(b, project)) {
-          zip.file(`stl/${b.id}/${e.name.replace(/^[^/]+\//, "")}`, e.bytes);
-        }
-      }
-      triggerDownload(await zip.generateAsync({ type: "blob" }), "gridfinity-project.zip");
-    });
-  } catch (err) { console.error(err); alert("Export failed: " + err.message); }
-});
-
-document.getElementById("loadJson").addEventListener("click", () => {
-  document.getElementById("jsonFile").click();
-});
-document.getElementById("jsonFile").addEventListener("change", async (e) => {
-  const f = e.target.files[0];
-  if (!f) return;
-  try {
-    const imported = parseImportedProject(await f.text());
-    snapshot();
-    state.project = imported;
-    syncToolbarFromProject();
-    selectBucket(null);
-    render();
-  } catch (err) {
-    alert("Could not load project: " + err.message);
+svg.addEventListener("pointerdown", (e) => {
+  if (e.button) return;
+  svg.setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, e);
+  if (fingers.size === 2) return startPinch();
+  if (fingers.size > 2) return;
+  const p = point(e), at = cellOf(p), { project, tool } = state;
+  const hitId = e.target.closest?.("[data-bin]")?.dataset.bin;
+  const hit = binAt(project, ...at) ?? project.buckets.find((b) => b.id === hitId);
+  gesture = { from: p, at, last: at, before: JSON.stringify(project), wasSelected: state.selected, moved: false };
+  if (tool === "draw") {
+    if (hit) Object.assign(gesture, { kind: "move", id: hit.id, dx: 0, dy: 0 });
+    else if (inGrid(at) || (gridSize(project).cols && p.x >= 0 && p.y >= 0 && p.x <= project.drawer.width_mm && p.y <= project.drawer.depth_mm)) Object.assign(gesture, { kind: "box", at: clampCell(at) });
+    return;
+  }
+  gesture.kind = "paint";
+  if (tool === "erase") return paint([at]);
+  // Shape: a tap on the selected bin takes a cell away, so wait to see if it is a drag.
+  if (hit) {
+    if (hit.id === state.selected) gesture.maybeTake = true;
+    else { state.selected = hit.id; renderPlan(); }
+  } else if (inGrid(at)) {
+    const b = bin();
+    if (!b || !growBin(project, b, ...at)) state.selected = addBin(project, [at]).id;
+    renderPlan(findProblems(project));
   }
 });
 
-function triggerDownload(blob, name) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url; a.download = name; document.body.appendChild(a); a.click();
-  setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 100);
-}
+svg.addEventListener("pointermove", (e) => {
+  if (!fingers.has(e.pointerId)) return;
+  fingers.set(e.pointerId, e);
+  if (pinch) return movePinch();
+  const g = gesture;
+  if (!g?.kind) return;
+  const p = point(e), cell = state.project.grid.cell_mm;
+  const slop = 6 / (svg.getScreenCTM()?.a || 1);
+  if (!g.moved && Math.hypot(p.x - g.from.x, p.y - g.from.y) < slop) return;
+  g.moved = true;
+  if (g.kind === "box") {
+    const [x, y] = clampCell(cellOf(p)), [a, b] = g.at;
+    g.box = [Math.min(x, a), Math.min(y, b), Math.abs(x - a) + 1, Math.abs(y - b) + 1];
+    g.ok = cellsFree(state.project, rectCells(...g.box));
+    draft(g.box, g.ok);
+  } else if (g.kind === "move") {
+    const b = state.project.buckets.find((o) => o.id === g.id), size = gridSize(state.project);
+    const start = JSON.parse(g.before).buckets.find((o) => o.id === g.id);
+    const dx = Math.max(-start.base_cells.x, Math.min(size.cols - start.base_cells.x - start.base_cells.w, Math.round((p.x - g.from.x) / cell)));
+    const dy = Math.max(-start.base_cells.y, Math.min(size.rows - start.base_cells.y - start.base_cells.d, Math.round((p.y - g.from.y) / cell)));
+    if (dx === g.dx && dy === g.dy && state.selected === g.id) return;
+    state.selected = g.id;
+    Object.assign(b, structuredClone(start));
+    moveBin(state.project, b, dx, dy);
+    Object.assign(g, { dx, dy });
+    renderPlan(findProblems(state.project));
+  } else {
+    const at = cellOf(p);
+    if (at.join() === g.last.join()) return;
+    paint(between(g.last, at));
+    g.last = at;
+  }
+});
 
-function syncToolbarFromProject() {
-  document.getElementById("drawerW").value = state.project.drawer.width_mm;
-  document.getElementById("drawerD").value = state.project.drawer.depth_mm;
-  document.getElementById("drawerH").value = state.project.drawer.height_mm ?? 80;
-  document.getElementById("gridSize").value = state.project.grid.cell_mm;
-  document.getElementById("bedX").value = state.project.printer.bed_x_mm;
-  document.getElementById("bedY").value = state.project.printer.bed_y_mm;
-}
-
-function selectTool(tool) {
-  document.querySelectorAll("#tools button").forEach((b) =>
-    b.classList.toggle("active", b.dataset.tool === tool));
-  state.tool = tool;
+function finish(e) {
+  if (!fingers.delete(e.pointerId)) return;
+  if (pinch) { if (!fingers.size) { pinch = null; render(); } return; }
+  const g = gesture;
+  gesture = null;
+  if (!g) return;
+  if (e.type === "pointercancel") { state.project = JSON.parse(g.before); return render(); }
+  const { project } = state;
+  if (g.kind === "box") {
+    if (!g.box) {
+      if (g.wasSelected) return select(null);
+      g.box = [...g.at, 1, 1];
+      g.ok = cellsFree(project, [g.at]);
+    }
+    if (!g.ok) toast("Bins can't overlap. Pick empty cells.");
+    else state.selected = addBin(project, rectCells(...g.box)).id;
+  } else if (g.kind === "move") {
+    if (!g.moved) return select(g.id);
+    const b = bin();
+    if (b && !cellsFree(project, b.cells_xy, b.id)) {
+      state.project = JSON.parse(g.before);
+      toast("There's already a bin there.");
+    }
+  } else if (g.maybeTake && !g.moved) eraseCell(project, ...g.at);
+  if (JSON.stringify(state.project) !== g.before) remember(g.before);
+  save();
   render();
 }
+svg.addEventListener("pointerup", finish);
+svg.addEventListener("pointercancel", finish);
 
-// Mouse-wheel rotates the selected bucket (90° per notch). Only when the
-// cursor is over the canvas and a bucket is selected; otherwise pass through.
-editor.addEventListener("wheel", (e) => {
-  if (!state.selectedId) return;
+function startPinch() {
+  if (gesture) { state.project = JSON.parse(gesture.before); state.selected = gesture.wasSelected; gesture = null; renderPlan(findProblems(state.project)); }
+  pinch = { ...pinchState(), box: state.zoom ?? home() };
+}
+function pinchState() {
+  const [a, b] = [...fingers.values()];
+  return { gap: Math.max(20, Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY)), mid: { clientX: (a.clientX + b.clientX) / 2, clientY: (a.clientY + b.clientY) / 2 } };
+}
+function movePinch() {
+  if (fingers.size < 2) return;
+  const now = pinchState();
+  zoomTo(pinch.box, pinch.gap / now.gap, pinch.mid, now.mid);
+}
+/** Scale a view box so the spot under `from` ends up under `to`. */
+function zoomTo(box, scale, from, to) {
+  const full = home();
+  const w = Math.min(full.w, Math.max(full.w / 8, box.w * scale)), h = w * (full.h / full.w);
+  if (w >= full.w * 0.98) state.zoom = null;
+  else {
+    const r = svg.getBoundingClientRect();
+    const k = Math.min(r.width / box.w, r.height / box.h), k2 = Math.min(r.width / w, r.height / h);
+    const off = (c, size, s, total) => c - (total - size * s) / 2;
+    const px = box.x + off(from.clientX - r.left, box.w, k, r.width) / k, py = box.y + off(from.clientY - r.top, box.h, k, r.height) / k;
+    const x = px - off(to.clientX - r.left, w, k2, r.width) / k2, y = py - off(to.clientY - r.top, h, k2, r.height) / k2;
+    state.zoom = { w, h, x: Math.max(full.x, Math.min(full.x + full.w - w, x)), y: Math.max(full.y, Math.min(full.y + full.h - h, y)) };
+  }
+  renderPlan();
+}
+svg.addEventListener("wheel", (e) => {
   e.preventDefault();
-  rotateSelected(e.deltaY > 0 ? 1 : -1);
+  if (e.ctrlKey || e.metaKey) zoomTo(state.zoom ?? home(), Math.exp(e.deltaY * 0.01), e, e);
+  else if (state.zoom) {
+    const k = svg.getScreenCTM().a;
+    zoomTo(state.zoom, 1, { clientX: e.clientX, clientY: e.clientY }, { clientX: e.clientX - e.deltaX * Math.min(1, k), clientY: e.clientY - e.deltaY * Math.min(1, k) });
+  }
 }, { passive: false });
 
-window.addEventListener("keydown", (e) => {
-  if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
-  if ((e.ctrlKey || e.metaKey) && e.key === "z" && !e.shiftKey) { e.preventDefault(); undo(); }
-  else if ((e.ctrlKey || e.metaKey) && (e.key === "y" || (e.key === "z" && e.shiftKey))) { e.preventDefault(); redo(); }
-  else if (e.key === "Delete" || e.key === "Backspace") {
-    if (state.selectedId) {
-      snapshot();
-      state.project.buckets = state.project.buckets.filter((b) => b.id !== state.selectedId);
-      selectBucket(null);
-      render();
+// ---------- 3D ----------
+let stage3d, mini, viewerModule, run3d = 0;
+const meshes = new Map();
+
+function meshFor(b) {
+  const { grid, printer } = state.project;
+  const key = JSON.stringify([b.cells_xy, b.base_cells, b.body_mm, b.height_mm, b.include_lip, b.magnet_holes, b.screw_holes, b.only_corners_holes, b.scoop, b.split?.enabled, b.split?.strategy, b.split?.join, grid.cell_mm, printer.bed_x_mm, printer.bed_y_mm]);
+  if (!meshes.has(key)) {
+    if (meshes.size > 150) meshes.delete(meshes.keys().next().value);
+    meshes.set(key, previewBin(b, state.project).catch((error) => { meshes.delete(key); throw error; }));
+  }
+  return meshes.get(key);
+}
+
+let plateKey, plateMesh;
+function plate() {
+  const { cols, rows } = gridSize(state.project), cell = state.project.grid.cell_mm, key = [cols, rows, cell].join();
+  if (!cols || !rows) return [];
+  if (key !== plateKey) {
+    plateKey = key;
+    plateMesh = previewPlate(cols, rows, cell).then((p) => {
+      for (let i = 0; i < p.length; i += 3) { p[i + 1] -= rows * cell; p[i + 2] -= 0.26; }
+      return p;
+    }).catch((error) => { plateKey = null; throw error; });
+  }
+  return plateMesh;
+}
+
+// How far the split bin in the 3D view is put together: 0 is all apart, 1 is done.
+const building = { id: null, built: 1, spread: false, frame: 0, parts: [] };
+
+function stopBuilding() {
+  cancelAnimationFrame(building.frame);
+  Object.assign(building, { id: state.selected, built: 1, spread: false, frame: 0, parts: [] });
+  $("build").hidden = true;
+}
+
+function showBuilding() {
+  const { built, frame, parts } = building, count = (kind) => parts.filter((p) => p.kind === kind).length;
+  const many = (n, one, more) => (n === 1 ? `the ${one}` : `the ${n} ${more}`);
+  const text = { floor: `Press ${many(count("floor"), "butterfly", "butterflies")} into the floor`, wall: `Slide ${many(count("wall"), "wall key", "wall keys")} down from the top` };
+  const steps = ASSEMBLY.filter((s) => parts.some((p) => p.moves.some((m) => m[0] === s)));
+  const said = [...new Set(steps.map((s) => text[s] ?? `Push ${many(count("piece"), "piece", "pieces")} together`))];
+  const now = text[steps[Math.min(steps.length - 1, Math.floor(built * steps.length))]] ?? said[0];
+  const line = built >= 1 ? "Put together" : `${said.indexOf(now) + 1}. ${now}`;
+  if ($("buildStep").textContent !== line) $("buildStep").textContent = line;
+  $("built").value = built;
+  const button = $("build").querySelector("button"), name = frame ? "pause" : "play";
+  if (button.dataset.icon !== name) { button.dataset.icon = name; button.innerHTML = icon(name); button.setAttribute("aria-label", frame ? "Pause" : "Show how it goes together"); }
+}
+
+/** Move to a point in the assembly. The first time, the camera steps back to fit all of it. */
+function buildTo(built) {
+  building.built = Math.min(1, Math.max(0, built));
+  if (!building.spread) { building.spread = true; draw3d(); } else stage3d?.build(building.built);
+  showBuilding();
+}
+
+function playBuilding() {
+  if (building.frame) { cancelAnimationFrame(building.frame); building.frame = 0; return showBuilding(); }
+  const seconds = 2 * new Set(building.parts.flatMap((p) => p.moves.map((m) => m[0]))).size || 2;
+  let last;
+  const tick = (now) => {
+    const next = building.built + Math.min(0.1, (now - (last ?? now)) / 1000) / seconds;
+    last = now;
+    building.frame = next < 1 ? requestAnimationFrame(tick) : 0;
+    buildTo(next);
+  };
+  building.frame = requestAnimationFrame(tick);
+  buildTo(building.built >= 1 ? 0 : building.built);
+}
+$("built").addEventListener("input", (e) => { cancelAnimationFrame(building.frame); building.frame = 0; buildTo(+e.target.value); });
+
+// Pieces next to each other get different colors.
+const beside = (moves) => Math.floor(moves.reduce((sum, [, x, y]) => sum + x + y, 0) / APART) % 2 !== 0;
+
+let timer3d;
+function schedule3d() { clearTimeout(timer3d); timer3d = setTimeout(draw3d, 0); }
+
+async function draw3d() {
+  const turn = ++run3d, slow = setTimeout(() => { $("busy3d").hidden = false; }, 250);
+  const inMini = state.view === "plan";
+  const current = () => turn === run3d && inMini === (state.view === "plan");
+  try {
+    viewerModule ??= import("./src/viewer.js").catch((e) => { viewerModule = null; throw e; });
+    const { Viewer } = await viewerModule;
+    if (!current()) return;
+    const b = bin(), solo = b && (inMini || state.scope === "bin");
+    if (inMini && !solo) return;
+    const list = solo ? [b] : state.project.buckets;
+    const parts = await Promise.all(list.map(meshFor));
+    const items = parts.flatMap((ps, i) => ps.map(({ positions, kind, moves }) => ({
+      id: list[i].id, positions, moves,
+      color: kind !== "piece" ? KEY : list[i].id !== state.selected ? GREY : solo && beside(moves) ? PALE : HOT,
+    })));
+    if (!solo) { const p = await plate(); if (p.length) items.push({ id: "plate", positions: p, color: DARK }); }
+    if (!current()) return;
+    const viewer = inMini ? (mini ??= new Viewer($("mini3d")))
+      : (stage3d ??= new Viewer($("canvas3d"), { onPick: (id) => { if (id !== "plate") select(id); } }));
+    const { drawer } = state.project, split = !inMini && solo && isSplit(state.project, b) && parts[0].length > 1;
+    if (split) {
+      building.parts = parts[0];
+      $("build").hidden = false;
+      showBuilding();
+      if (building.waiting) { building.waiting = false; playBuilding(); }
     }
-  } else if (e.key === "ArrowLeft" && state.selectedId) { e.preventDefault(); rotateSelected(-1); }
-  else if (e.key === "ArrowRight" && state.selectedId) { e.preventDefault(); rotateSelected(1); }
-  else if (e.key === "b" || e.key === "B") { selectTool("box"); }
-  else if (e.key === "p" || e.key === "P") { selectTool("path"); }
-  else if (e.key === "e" || e.key === "E") { selectTool("erase"); }
+    viewer.show(items, (solo ? `${b.id}:${b.cells_xy.length}:${b.base_cells.w}:${b.base_cells.d}` : `drawer:${drawer.width_mm}:${drawer.depth_mm}`) + (split && building.spread ? ":apart" : ""), split ? building : {});
+  } catch (error) {
+    console.error(error);
+    if (!inMini) toast("The 3D view couldn't load. Check your connection and try again.");
+  } finally {
+    clearTimeout(slow);
+    if (turn === run3d) $("busy3d").hidden = true;
+  }
+}
+
+// ---------- files ----------
+const fileName = (s) => s.normalize("NFKD").replace(/[^\w-]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase() || "bin";
+
+function download(bytes, name, type) {
+  const url = URL.createObjectURL(new Blob([bytes], { type }));
+  const a = Object.assign(document.createElement("a"), { href: url, download: name });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+// Settings from the user's own Bambu Studio project, kept on this device only.
+const SETTINGS = "gridfinity-v2-bambu";
+let ownSettings = null;
+const savedSettings = async () => {
+  try {
+    const text = ownSettings?.text ?? localStorage.getItem(SETTINGS);
+    if (text) ownSettings ??= (await import("./src/bambu.js")).readSettings(text);
+  } catch (error) { console.warn("Saved printer settings could not be read", error); }
+  return ownSettings;
+};
+
+async function zip(files, name) {
+  const { default: JSZip } = await import("jszip");
+  const z = new JSZip();
+  for (const f of files) z.file(f.name, f.bytes);
+  download(await z.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 4 } }), name, "application/zip");
+}
+
+async function binFiles(bins, project) {
+  const used = new Set();
+  const all = await Promise.all(bins.map((b) => binStls(b, project)));
+  return all.flatMap((parts, i) => {
+    let stem = fileName(bins[i].name);
+    for (let n = 2; used.has(stem); n++) stem = `${fileName(bins[i].name)}-${n}`;
+    used.add(stem);
+    return parts.map(({ label, bytes }) => ({ name: `${stem}${label}.stl`, bytes }));
+  });
+}
+
+async function plateFiles(project) {
+  const { xs, ys } = plateSpans(project), sizes = new Map(), files = [];
+  for (const d of ys) for (const w of xs) sizes.set(`${w}x${d}`, { w, d, count: (sizes.get(`${w}x${d}`)?.count || 0) + 1 });
+  for (const [size, { w, d, count }] of sizes) {
+    const bytes = await baseplateStl(w, d, project.grid.cell_mm);
+    for (let i = 1; i <= count; i++) files.push({ name: `baseplate-${size}${count > 1 ? `-${i}` : ""}.stl`, bytes });
+  }
+  return files;
+}
+
+/** One Bambu Studio project with every object on as few plates as they need. */
+async function bambuProject(objects, project) {
+  const [{ default: JSZip }, { bambuFiles }] = await Promise.all([import("jszip"), import("./src/bambu.js")]);
+  const z = new JSZip();
+  for (const f of bambuFiles(objects, project.printer, await savedSettings())) z.file(f.name, f.text);
+  return z.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 4 } });
+}
+
+async function saveBambu() {
+  const b = structuredClone(bin()), project = structuredClone(state.project), name = `${fileName(b.name)}.3mf`;
+  try {
+    download(await bambuProject(await binObjects(b, project), project), name, "model/3mf");
+    toast(`Saved ${name}`);
+  } catch (error) { console.error(error); toast(`Couldn't make that file. ${error.message}`); }
+}
+
+async function saveBin() {
+  const b = structuredClone(bin()), project = structuredClone(state.project);
+  try {
+    const files = await binFiles([b], project);
+    if (files.length === 1) download(files[0].bytes, files[0].name, "model/stl");
+    else await zip(files, `${fileName(b.name)}.zip`);
+    toast(files.length === 1 ? `Saved ${files[0].name}` : `Saved ${b.name} as ${files.length} files`);
+  } catch (error) { console.error(error); toast(`Couldn't make that file. ${error.message}`); }
+}
+
+function plateSvg({ xs, ys }) {
+  const u = 29, gap = 6;
+  const W = xs.reduce((a, b) => a + b, 0) * u + (xs.length - 1) * gap, H = ys.reduce((a, b) => a + b, 0) * u + (ys.length - 1) * gap;
+  let out = "", y = 0;
+  for (const d of ys) {
+    let x = 0;
+    for (const w of xs) {
+      out += `<rect x="${x}" y="${y}" width="${w * u}" height="${d * u}" rx="4" fill="#23292c"/>`;
+      for (let i = 0; i < w; i++) for (let j = 0; j < d; j++) out += `<rect x="${x + i * u + 2}" y="${y + j * u + 2}" width="${u - 4}" height="${u - 4}" rx="4" fill="#3a4449"/>`;
+      x += w * u + gap;
+    }
+    y += d * u + gap;
+  }
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Baseplate in ${xs.length * ys.length} pieces">${out}</svg>`;
+}
+
+async function plateObjects(project) {
+  const { xs, ys } = plateSpans(project), sizes = new Map();
+  for (const d of ys) for (const w of xs) sizes.set(`${w}x${d}`, { w, d, count: (sizes.get(`${w}x${d}`)?.count || 0) + 1 });
+  return Promise.all([...sizes.values()].map(async ({ w, d, count }) => ({ ...await plateObject(w, d, project.grid.cell_mm), count })));
+}
+
+function settingsHtml({ bed_x_mm: bx, bed_y_mm: by }) {
+  const own = ownSettings;
+  if (!own) return `<div class="own"><p><b>Printer and filament</b> stay as you have them selected in Bambu Studio. It will say the file is not from Bambu Lab; the joins still load.</p><button class="btn" data-act="settings">Add my settings from a project</button></div>`;
+  const other = own.bed && (Math.abs(own.bed[0] - bx) > 1 || Math.abs(own.bed[1] - by) > 1);
+  return `<div class="own"><p><b>Opening the file selects these settings</b></p><p>${own.names.map(esc).join("<br>")}</p>${other ? `<p class="alert">They are for a ${own.bed.join(" × ")} mm bed, and your drawer is set to ${bx} × ${by} mm.</p>` : ""}
+<div class="acts"><button class="btn" data-act="settings">Replace</button><button class="btn" data-act="noSettings">Remove</button></div></div>`;
+}
+
+let job = null;
+async function openPrint() {
+  const project = structuredClone(state.project), spans = plateSpans(project), pieces = spans.xs.length * spans.ys.length;
+  // Joins need the stronger zones that only a Bambu Studio project can carry.
+  const joined = project.buckets.some((b) => isSplit(project, b) && hasJoin(b));
+  const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: !joined } };
+  const { bed_x_mm: bx, bed_y_mm: by } = project.printer;
+  const stops = findProblems(project).filter((p) => p.stop);
+  const count = (list) => list.reduce((sum, o) => sum + (o.count ?? 1), 0);
+  const show = () => {
+    if (job !== mine) return;
+    const bambu = mine.format === "bambu", { bins, plate } = mine.made[mine.format] ?? {};
+    const row = (key, title, note, files, off) => `<label class="check"><input type="checkbox" data-want="${key}"${mine.want[key] ? " checked" : ""}${off ? " disabled" : ""}><span><b>${title}</b><small>${note}</small></span><b>${off ? 0 : files ? count(files) : "…"}</b></label>`;
+    const parts = [mine.want.bins && bins, mine.want.plate && plate].filter(Boolean).flat();
+    const picked = [...(bambu ? (parts.length ? [{ name: `${fileName(project.name)}.3mf`, objects: parts }] : []) : parts), ...(mine.want.file ? mine.file : [])];
+    const ready = bins && plate;
+    fill($("print"), `<div class="pad"><div class="head"><h2 id="printTitle" tabindex="-1" autofocus style="font-size:22px">Print files</h2>${iconBtn("close", "dismiss", "Close")}</div>
+${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}<p class="fine">${bambu ? "One project with everything laid out on plates. Joins print solid." : joined ? "For any slicer. Set 100% infill around the joins yourself." : "For any slicer. One file for each piece."}</p>${bambu ? settingsHtml(project.printer) : ""}</div>
+${pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The baseplate fits your ${bx} × ${by} mm bed in one piece.` : `The baseplate is bigger than your ${bx} × ${by} mm bed, so it prints in ${pieces} pieces.`}</p></div>` : ""}
+<div class="pad">${stops.map((p) => `<p class="alert">${esc(p.text)}</p>`).join("")}${mine.error ? `<p class="alert">${esc(mine.error)}</p>` : ""}
+<div>${row("bins", "Bins", joined ? "Every piece and key" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file", "Open it later to keep editing", mine.file)}</div>
+<div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
+    mine.picked = picked;
+  };
+  mine.show = show;
+  mine.file = [{ name: `${fileName(project.name)}.json`, bytes: JSON.stringify(project, null, 2) }];
+  mine.load = async () => {
+    const { format } = mine;
+    if (mine.made[format]) return;
+    mine.error = "";
+    try {
+      const [bins, plate] = await Promise.all(format === "stl" ? [binFiles(project.buckets, project), plateFiles(project)]
+        : [Promise.all(project.buckets.map((b) => binObjects(b, project))).then((all) => all.flat()), plateObjects(project)]);
+      mine.made[format] = { bins, plate };
+    } catch (error) { console.error(error); mine.error = `Couldn't make the files. ${error.message}`; }
+    show();
+  };
+  await savedSettings();
+  show();
+  $("print").showModal();
+  await mine.load();
+}
+
+function openMenu() {
+  fill($("menu"), `<div class="pad"><div class="head"><h2 id="menuTitle" tabindex="-1" autofocus style="font-size:22px">Drawer</h2>${iconBtn("close", "dismiss", "Close")}</div>
+<label class="num">Name<input class="text" data-field="project" value="${esc(state.project.name)}" maxlength="60"></label><div class="phone">${drawerFields()}</div>
+<div class="stack"><button class="btn" data-act="open">Open a project file</button><button class="btn" data-act="save">Save a project file</button><button class="btn" data-act="new">Start a new drawer</button><button class="btn" data-act="example">Open the example drawer</button></div></div>`);
+  if (!$("menu").open) $("menu").showModal();
+}
+
+function replaceProject(project, note) {
+  const before = JSON.stringify(state.project);
+  Object.assign(state, { project, selected: null, zoom: null, tool: "draw" });
+  remember(before);
+  save();
+  $("menu").close();
+  render();
+  toast(note);
+}
+
+$("file").addEventListener("change", async (e) => {
+  const [f] = e.target.files;
+  e.target.value = "";
+  if (!f) return;
+  try {
+    const project = checked(parseImportedProject(await f.text()));
+    keepSizes(project);
+    replaceProject(project, "Project opened. Bins keep their saved sizes.");
+  } catch (error) {
+    toast(error instanceof SyntaxError || error instanceof TypeError ? "This file isn't a drawer project." : error.message);
+  }
 });
 
-hydrateAllBuckets();
+$("settingsFile").addEventListener("change", async (e) => {
+  const [f] = e.target.files;
+  e.target.value = "";
+  if (!f) return;
+  try {
+    const [{ default: JSZip }, { readSettings }] = await Promise.all([import("jszip"), import("./src/bambu.js")]);
+    const zipped = await JSZip.loadAsync(f).catch(() => { throw new Error("That isn't a Bambu Studio project."); });
+    ownSettings = readSettings(await zipped.file("Metadata/project_settings.config")?.async("string"));
+    try { localStorage.setItem(SETTINGS, ownSettings.text); } catch { /* used until the page closes */ }
+    job.show();
+  } catch (error) { console.error(error); toast(error.message); }
+});
+
+// ---------- controls ----------
+const actions = {
+  undo: () => travel("undo", "redo"),
+  redo: () => travel("redo", "undo"),
+  menu: openMenu,
+  print: openPrint,
+  dismiss: (e) => e.closest("dialog").close(),
+  fit: () => { state.zoom = null; renderPlan(); },
+  view: (e) => { state.view = e.dataset.v; if (state.view === "3d") state.scope = bin() ? "bin" : "drawer"; render(); },
+  scope: (e) => { state.scope = e.dataset.v; render(); },
+  tool: (e) => { state.tool = e.dataset.v; if (state.tool === "erase") state.selected = null; render(); },
+  done: () => { state.tool = "draw"; render(); },
+  pick: (e) => { if (e.dataset.id) select(e.dataset.id); else openMenu(); },
+  close: () => { state.tool = "draw"; select(null); },
+  reshape: () => { state.tool = "shape"; state.view = "plan"; render(); },
+  turn: () => { if (edit((p) => turnBin(p, bin())) === false) toast("There's no room to turn this bin."); },
+  copy: () => {
+    const made = edit((p) => copyBin(p, bin()) ?? false);
+    if (made) select(made.id); else toast("There's no room for a copy.");
+  },
+  del: () => { const { name } = bin(); edit((p) => { p.buckets = p.buckets.filter((b) => b.id !== state.selected); }); toast(`Deleted ${name}. Undo brings it back.`); },
+  lip: () => edit(() => { bin().include_lip = bin().include_lip === false; }),
+  magnet: () => edit(() => { bin().magnet_holes = !bin().magnet_holes; }),
+  screw: () => edit(() => { bin().screw_holes = !bin().screw_holes; }),
+  corners: () => edit(() => { bin().only_corners_holes = !bin().only_corners_holes; }),
+  scoop: () => edit(() => { bin().scoop = bin().scoop > 0 ? 0 : 1; }),
+  reach: () => edit((p) => { bin().reach = !isReaching(p, bin()); refit(p, bin()); }),
+  split: () => edit(() => { const on = !(bin().split?.enabled && bin().split.strategy === "naive"); bin().split = { ...bin().split, enabled: on, strategy: on ? "naive" : "auto", parts: [] }; }),
+  join: (e) => edit(() => { bin().split = { ...bin().split, join: e.dataset.v }; }),
+  assemble: () => {
+    Object.assign(state, { view: "3d", scope: "bin", tool: "draw" });
+    render();
+    building.waiting = true;
+    schedule3d();
+  },
+  play: playBuilding,
+  stl: saveBin,
+  bambu: saveBambu,
+  settings: () => $("settingsFile").click(),
+  noSettings: () => { ownSettings = null; try { localStorage.removeItem(SETTINGS); } catch { /* nothing was kept */ } job.show(); },
+  format: (e) => { job.format = e.dataset.v; job.want.file = job.format === "stl"; job.show(); job.load(); },
+  open: () => $("file").click(),
+  save: () => { download(JSON.stringify(state.project, null, 2), `${fileName(state.project.name)}.json`, "application/json"); $("menu").close(); },
+  new: () => replaceProject({ ...blank(), printer: { ...state.project.printer } }, "New drawer. Undo brings the last one back."),
+  example: () => replaceProject(exampleProject(blank()), "Example drawer opened."),
+  download: async (e) => {
+    const { picked, project } = job;
+    e.disabled = true;
+    try {
+      const files = await Promise.all(picked.map(async (f) => (f.objects ? { name: f.name, bytes: await bambuProject(f.objects, project) } : f)));
+      if (files.length === 1) download(files[0].bytes, files[0].name, files[0].name.endsWith("json") ? "application/json" : files[0].name.endsWith("3mf") ? "model/3mf" : "model/stl");
+      else await zip(files, `${fileName(project.name)}.zip`);
+      $("print").close();
+      toast("Download started.");
+    } catch (error) { console.error(error); e.disabled = false; toast("The download failed. Check your connection and try again."); }
+  },
+};
+for (const [name, dir] of [["+", 1], ["-", -1]]) {
+  actions[`height${name}`] = () => edit(() => { bin().height_mm = stepHeight(bin().height_mm, dir); });
+  const size = (dw, dd) => () => {
+    const { w, d } = bin().base_cells;
+    if (w + dw * dir < 1 || d + dd * dir < 1) return;
+    if (edit((p) => resizeBin(p, bin(), w + dw * dir, d + dd * dir)) === false) toast("There's no room to grow that way.");
+  };
+  actions[`width${name}`] = size(1, 0);
+  actions[`depth${name}`] = size(0, 1);
+}
+
+document.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]");
+  if (el) actions[el.dataset.act](el);
+  else if (e.target instanceof HTMLDialogElement) e.target.close();
+});
+
+const LIMITS = {
+  "drawer.width_mm": [20, 3000], "drawer.depth_mm": [20, 3000], "drawer.height_mm": [0, 1000],
+  "printer.bed_x_mm": [50, 2000], "printer.bed_y_mm": [50, 2000], "grid.cell_mm": [20, 100],
+  height: [MIN_HEIGHT, MAX_HEIGHT], scoop: [5, 100],
+};
+
+document.addEventListener("change", (e) => {
+  const { field, want } = e.target.dataset;
+  if (want) { job.want[want] = e.target.checked; return job.show(); }
+  if (!field) return;
+  const text = e.target.value.trim();
+  if (field === "name") edit(() => { bin().name = text || bin().name; });
+  else if (field === "project") edit((p) => { p.name = text || p.name; });
+  else {
+    let v = parseFloat(text);
+    if (Number.isFinite(v)) {
+      const [min, max] = LIMITS[field] ?? [0, 3000];
+      v = Math.min(max, Math.max(min, v));
+      edit((p) => {
+        if (field === "height") bin().height_mm = v;
+        else if (field === "scoop") bin().scoop = v / 100;
+        else if (field.startsWith("body.")) {
+          const k = field[5];
+          bin().body_mm[k] = k === "w" || k === "d" ? Math.max(15, v) : v;
+        } else {
+          const [group, key] = field.split(".");
+          const follow = p.buckets.filter((b) => group === "grid" || isStandard(p, b) || isReaching(p, b));
+          p[group][key] = v;
+          if (group !== "printer") {
+            follow.forEach((b) => refit(p, b));
+            state.zoom = null;
+          }
+        }
+      });
+    }
+    // Show what was kept, also when the entry was refused or clamped.
+    for (const id of ["left", "inspect", "menu"]) $(id).lastHtml = null;
+    render();
+  }
+  if ($("menu").open) openMenu();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input[data-field]")) e.target.blur(); });
+
+addEventListener("keydown", (e) => {
+  if (e.target.matches("input, textarea") || document.querySelector("dialog[open]")) return;
+  const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
+  const go = (f) => { e.preventDefault(); f(); };
+  if (mod && k === "z") return go(e.shiftKey ? actions.redo : actions.undo);
+  if (mod && k === "y") return go(actions.redo);
+  if (mod && k === "d" && bin()) return go(actions.copy);
+  if (mod || e.altKey) return;
+  const tool = { b: "draw", d: "draw", p: "shape", s: "shape", e: "erase" }[k];
+  if (tool) return go(() => { state.tool = tool; state.view = "plan"; render(); });
+  if (!bin()) return;
+  if (k === "escape") return go(actions.close);
+  if (k === "delete" || k === "backspace") return go(actions.del);
+  if (k === "r") return go(actions.turn);
+  const by = { arrowleft: [-1, 0], arrowright: [1, 0], arrowup: [0, -1], arrowdown: [0, 1] }[k];
+  if (by) go(() => edit((p) => {
+    if (!cellsFree(p, bin().cells_xy.map(([x, y]) => [x + by[0], y + by[1]]), state.selected)) return false;
+    moveBin(p, bin(), ...by);
+  }));
+});
+
+desk.addEventListener("change", render);
 render();

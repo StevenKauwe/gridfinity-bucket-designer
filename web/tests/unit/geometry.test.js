@@ -1,10 +1,11 @@
 import { readFileSync } from "node:fs";
 import { gunzipSync } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vitest";
-import Module from "../../v2/vendor/manifold/manifold.js";
+import Module from "../../vendor/manifold/manifold.js";
 import { defaultProject } from "../../src/models.js";
-import { fittedBody, newBin } from "../../v2/src/bins.js";
-import { LIP_H, binPieces, buildBaseplate, buildBin, cellGroups, stlBytes, trackObjects, trianglePositions } from "../../v2/src/geometry.js";
+import { fittedBody, newBin } from "../../src/bins.js";
+import { bambuFiles, layOut, readSettings } from "../../src/bambu.js";
+import { ASSEMBLY, assembly, LIP_H, binParts, binPieces, buildBaseplate, buildBin, cellGroups, joinLimit, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "../../src/geometry.js";
 
 let wasm;
 beforeAll(async () => { wasm = await Module(); wasm.setup(); });
@@ -113,16 +114,16 @@ describe("any joined shape", () => {
 
 describe("splitting for the print bed", () => {
   const size = (s) => { const { min, max } = s.boundingBox(); return max.map((v, i) => +(v - min[i]).toFixed(2)); };
-  // Area that would print over thin air: faces flatter than 45 degrees, looking down, above the bed.
-  const unsupported = (solid) => {
-    const p = trianglePositions(solid);
-    let area = 0;
-    for (let i = 0; i < p.length; i += 9) {
-      const [ax, ay, az, bx, by, bz] = [3, 4, 5, 6, 7, 8].map((k) => p[i + k] - p[i + (k % 3)]);
-      const n = [ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx], len = Math.hypot(...n);
-      if (len > 1e-9 && n[2] / len < -0.72 && p[i + 2] > 0.1) area += len / 2;
+  const union = (list) => wasm.Manifold.union(list);
+  // Islands that would start in mid-air: layer outlines with nothing under them.
+  const floating = (solid) => {
+    const top = solid.boundingBox().max[2];
+    let n = 0;
+    for (let z = 0.3; z < top; z += 0.2) {
+      const below = solid.slice(z - 0.2).offset(0.3, "Round", 2, 16);
+      n += solid.slice(z).decompose().filter((p) => p.area() > 0.02 && p.intersect(below).area() < 0.01).length;
     }
-    return area;
+    return n;
   };
   const cases = {
     "5 by 7": [rect(0, 0, 5, 7), {}, 2], wide: [rect(0, 0, 8, 2), {}, 2], L: [[...rect(0, 0, 8, 2), ...rect(0, 2, 2, 6)], {}, 3],
@@ -131,37 +132,141 @@ describe("splitting for the print bed", () => {
     "no spare room": [rect(0, 0, 2, 12), {}, 2], "three long": [rect(0, 0, 2, 13), {}, 3], holes: [rect(0, 0, 7, 1), { magnet_holes: true, screw_holes: true }, 2],
   };
   for (const [name, [cells, extra, count]] of Object.entries(cases)) {
-    it(`${name}: pieces fit the bed and each other`, () => {
+    it(`${name}: parts fit the bed, each other and the drawer`, () => {
       const b = bin(cells, extra);
-      const whole = buildBin(wasm, b, 42)[0], pieces = binPieces(wasm, b, project);
+      const whole = buildBin(wasm, b, 42)[0], { pieces, loose } = binParts(wasm, b, project);
       expect(pieces).toHaveLength(count);
       for (const p of pieces) {
         expect(p.status()).toBe("NoError");
         expect(Math.max(...size(p).slice(0, 2))).toBeLessThanOrEqual(256);
+        expect(floating(p)).toBe(0);
       }
-      for (let i = 0; i < pieces.length; i++) for (let j = 0; j < i; j++) expect(overlap(pieces[i], pieces[j])).toBeLessThan(0.01);
-      const all = wasm.Manifold.union(pieces);
+      const parts = [...pieces, ...loose.map((l) => l.solid)];
+      // A floor key is a hair too big, so it presses on the pieces.
+      const tight = (i) => loose[i - pieces.length]?.kind === "floor";
+      for (let i = 0; i < parts.length; i++) for (let j = 0; j < i; j++) expect(overlap(parts[i], parts[j])).toBeLessThan(tight(i) ? 3 : 0.01);
+      // The outside, and so the baseplate and stacking, stay as they were.
+      // Holes right beside a cut are left out, so compare with a bin that has none.
+      const plain = buildBin(wasm, { ...b, magnet_holes: false, screw_holes: false }, 42)[0];
+      const all = union(parts), { min, max } = whole.boundingBox();
       expect(size(all)).toEqual(size(whole));
-      // Only glue gaps are missing, and only the tabs are added, above the floor.
-      expect(whole.subtract(all).volume()).toBeLessThan(0.004 * whole.volume());
-      expect(overlap(all.subtract(whole), wasm.Manifold.cube([2000, 2000, 107], true).translate([0, 0, -46.61]))).toBeLessThan(0.01);
-      expect(pieces.reduce((sum, p) => sum + unsupported(p), 0)).toBeLessThan(unsupported(whole) + 1);
-    });
+      expect(all.subtract(plain).intersect(wasm.Manifold.cube([2000, 2000, 200], true).translate([0, 0, -93.01])).volume()).toBeLessThan(0.01);
+      expect(all.boundingBox().min[0]).toBeCloseTo(min[0], 3);
+      if (b.include_lip) expect(overlap(all, whole.translate([0, 0, max[2] - LIP_H]))).toBeLessThan(0.5); // bins without a lip don't stack
+    }, 60_000);
   }
 
-  it("the smaller piece slides in along the cut and cannot lift out", () => {
-    const [big, small] = binPieces(wasm, bin(rect(0, 0, 5, 7)), project);
-    expect(size(big)).toEqual([209.8, 251.9, 42]);
-    expect(size(small)).toEqual([209.8, 51.9, 42]);
+  it("the pieces slide straight together, with rods that fill their slots, and hold in every direction", () => {
+    const { pieces: [big, small], loose } = binParts(wasm, bin(rect(0, 0, 2, 7)), project);
     for (let d = 0; d <= 12; d += 1) expect(overlap(big, small.translate([0, -d, 0]))).toBeLessThan(0.01);
-    for (const move of [[0, 0, 0.5], [0, 0, -0.5], [0.5, 0, 0], [-0.5, 0, 0]]) expect(overlap(big, small.translate(move))).toBeGreaterThan(0.1);
+    // Four rods, each still about 5 mm wide just short of its 8 mm.
+    const { min, max } = small.boundingBox(), tips = wasm.Manifold.cube([84, 0.1, 6]).translate([min[0], max[1] - 7.9, 0.5]);
+    expect(big.intersect(tips).volume()).toBeGreaterThan(4 * 5 * 0.1 * 6);
+    const rest = union([small, ...loose.map((l) => l.solid)]);
+    for (const v of [[0, -0.5, 0], [0, 0, 0.8], [0, 0, -0.8], [0.5, 0, 0], [-0.5, 0, 0]]) expect(overlap(big, rest.translate(v))).toBeGreaterThan(3);
   });
 
-  it("a glued bin still sits in the baseplate and stacks", () => {
-    const b = bin(rect(0, 0, 2, 7)), all = wasm.Manifold.union(binPieces(wasm, b, project));
-    const plate = buildBaseplate(wasm, 2, 7, 42).translate([0, -7 * 42, -0.26]);
-    expect(overlap(all, plate)).toBeLessThan(0.5);
-    expect(overlap(all, all.translate([0, 0, b.height_mm - LIP_H]))).toBeLessThan(0.5);
+  it("every unit along a cut gets a floor key, and only the outer walls get wall keys", () => {
+    const count = (cells, kind) => binParts(wasm, bin(cells), project).loose.filter((l) => l.kind === kind).length;
+    for (const w of [1, 3, 5]) expect([count(rect(0, 0, w, 7), "floor"), count(rect(0, 0, w, 7), "wall")]).toEqual([w, 2]);
+  });
+
+  it("a wall key slides down from the top, cannot peel off, and carries the lip across the cut", () => {
+    for (const [cells, side, include_lip] of [[rect(0, 0, 2, 7), 0, true], [rect(0, 0, 2, 7), 0, false], [rect(0, 0, 7, 2), 1, true]]) {
+      const b = bin(cells, { include_lip }), { pieces, loose } = binParts(wasm, b, project), all = union(pieces);
+      // The key on the low side of the bin, whose inside is toward +x or +y.
+      const [key] = loose.filter((l) => l.kind === "wall").map((l) => l.solid).sort((p, q) => p.boundingBox().min[side] - q.boundingBox().min[side]);
+      for (const up of [40, 30, 20, 10, 5, 2, 1, 0.5, 0]) expect(overlap(all, key.translate([0, 0, up]))).toBeLessThan(0.01);
+      expect(overlap(all, key.translate([side ? 0 : 0.5, side ? 0.5 : 0, 0]))).toBeGreaterThan(5);
+      if (!include_lip) continue;
+      // Over the length of the key, the lip is as full as a whole bin's but for the clearance.
+      const { min, max } = key.boundingBox(), a = 1 - side, top = b.height_mm;
+      const span = [0, 0, 8], from = [0, 0, top - 7];
+      span[side] = 4; from[side] = min[side] - 1.5; span[a] = max[a] - min[a] - 1; from[a] = min[a] + 0.5;
+      const volume = (s) => s.intersect(wasm.Manifold.cube(span).translate(from)).volume();
+      expect(volume(union([all, key])) / volume(buildBin(wasm, b, 42)[0])).toBeGreaterThan(0.85);
+    }
+  });
+
+  it("a bin without the join gets flat cuts and nothing loose", () => {
+    const b = bin(rect(0, 0, 2, 7)), flat = { ...b, split: { ...b.split, join: "none" } };
+    const { pieces, loose, regions } = binParts(wasm, flat, project);
+    expect([pieces.length, loose.length, regions.length]).toEqual([2, 0, 0]);
+    expect(overlap(...pieces)).toBeLessThan(0.01);
+    const [cut, other] = pieces.map((p) => p.boundingBox()).sort((p, q) => q.max[1] - p.max[1]);
+    expect(cut.min[1]).toBeCloseTo(other.max[1], 3);
+    expect(joinLimit(flat, project)).toBe(null);
+  });
+
+  it("the 3D assembly brings every part in without passing through another", () => {
+    for (const [cells, extra] of [[rect(0, 0, 2, 7), {}], [rect(0, 0, 7, 7), {}], [rect(0, 0, 2, 13), {}]]) {
+      const parts = binParts(wasm, bin(cells, extra), project), solids = [...parts.pieces, ...parts.loose.map((l) => l.solid)], moves = assembly(parts);
+      expect(moves.length).toBe(solids.length);
+      const steps = ASSEMBLY.filter((s) => moves.some((m) => m.some(([step]) => step === s)));
+      for (let t = 0; t <= steps.length; t += 0.25) {
+        const at = solids.map((s, i) => moves[i].reduce((p, [step, ...by]) => { const left = 1 - Math.min(1, Math.max(0, t - steps.indexOf(step))); return p.translate(by.map((v) => v * left)); }, s));
+        const pieces = at.slice(0, parts.pieces.length);
+        for (let i = 0; i < pieces.length; i++) for (let j = 0; j < i; j++) expect(overlap(pieces[i], pieces[j])).toBeLessThan(0.01);
+        const all = union(pieces);
+        parts.loose.forEach(({ kind }, i) => { if (kind === "wall") expect(overlap(all, at[pieces.length + i])).toBeLessThan(0.01); });
+      }
+    }
+  });
+
+  it("says when a join has to be left out", () => {
+    expect(joinLimit(bin(rect(0, 0, 5, 7)), project)).toBe(null);
+    expect(joinLimit(bin(rect(0, 0, 2, 12)), project)).toBe("room");
+    for (const include_lip of [true, false]) for (const height_mm of [14, 21, 42]) {
+      const b = bin(rect(0, 0, 2, 7), { height_mm, include_lip });
+      expect(joinLimit(b, project)).toBe(binParts(wasm, b, project).loose.some((l) => l.kind === "wall") ? null : "low");
+    }
+  });
+});
+
+describe("Bambu Studio projects", () => {
+  it("carries the user's own settings whole, and claims none without them", () => {
+    const text = JSON.stringify({ version: "02.09.02.62", printer_settings_id: "P2S", print_settings_id: "0.20", filament_settings_id: ["PLA"], curr_bed_type: "Textured PEI Plate", printable_area: ["0x0", "256x0", "256x256", "0x256"] });
+    const own = readSettings(text);
+    expect(own.names).toEqual(["P2S", "0.20", "PLA", "Textured PEI Plate"]);
+    expect(own.bed).toEqual([256, 256]);
+    const objects = [plateObject(wasm, 1, 1, 42)];
+    const files = (o) => Object.fromEntries(bambuFiles(objects, project.printer, o).map((f) => [f.name, f.text]));
+    expect(files(own)["Metadata/project_settings.config"]).toBe(text);
+    expect(files(own)["3D/3dmodel.model"]).toContain(">BambuStudio-02.09.02.62<");
+    expect(files()).not.toHaveProperty(["Metadata/project_settings.config"]);
+    expect(files()["3D/3dmodel.model"]).toContain(">BambuStudio-00.00.00.00<");
+    for (const bad of [undefined, "x", "{}", text.replace("02.09.02.62", "<b>")]) expect(() => readSettings(bad)).toThrow("no printer settings");
+  });
+
+  it("lays parts out inside the bed without touching", () => {
+    const sizes = [[210, 252], [210, 52], [42, 42], [42, 42], [25, 24], [25, 24], [251.9, 251.9]];
+    const spots = layOut(sizes, 256, 256);
+    spots.forEach(({ plate, x, y }, i) => {
+      const [w, d] = sizes[i];
+      expect(Math.min(x - w / 2, y - d / 2)).toBeGreaterThanOrEqual(0);
+      expect(Math.max(x + w / 2, y + d / 2)).toBeLessThanOrEqual(256);
+      spots.slice(0, i).forEach((o, j) => {
+        if (o.plate === plate) expect(Math.max(Math.abs(o.x - x) - (w + sizes[j][0]) / 2, Math.abs(o.y - y) - (d + sizes[j][1]) / 2)).toBeGreaterThan(5);
+      });
+    });
+  });
+
+  it("marks the join zones solid and gives loose parts four walls", () => {
+    const b = bin(rect(0, 0, 2, 7), { name: "A <b>" });
+    const objects = [...projectObjects(wasm, b.name, binParts(wasm, b, project)), { ...plateObject(wasm, 2, 2, 42), count: 2 }];
+    expect(objects.map((o) => [o.count ?? 1, o.zones?.length ?? 0])).toEqual([[1, 3], [1, 3], [2, 0], [2, 0], [2, 0]]); // floor and both walls
+    const files = Object.fromEntries(bambuFiles(objects, project.printer).map((f) => [f.name, f.text]));
+    const settings = files["Metadata/model_settings.config"], model = files["3D/3dmodel.model"];
+    expect(settings.match(/subtype="modifier_part"/g)).toHaveLength(6);
+    expect(settings.match(/key="sparse_infill_density" value="100%"/g)).toHaveLength(6);
+    expect(settings.match(/key="wall_loops" value="4"/g)).toHaveLength(2);
+    expect(settings).not.toContain("<b>");
+    expect(model.match(/<item /g)).toHaveLength(8);
+    // Every index in the model names a vertex that exists.
+    for (const [, vertices, triangles] of model.matchAll(/<vertices>(.*?)<\/vertices><triangles>(.*?)<\/triangles>/g)) {
+      const n = vertices.split("<vertex").length - 1;
+      for (const [, v] of triangles.matchAll(/v\d="(\d+)"/g)) if (+v >= n) throw new Error(`vertex ${v} of ${n}`);
+    }
   });
 });
 
@@ -173,9 +278,12 @@ it("frees what each job builds", async () => {
   const own = await Module();
   own.setup();
   const free = trackObjects(own);
-  const b = bin(L, { magnet_holes: true, scoop: 1 });
   let solids;
-  const job = () => { solids = binPieces(own, b, project); return free(); };
+  const job = () => {
+    solids = binPieces(own, bin(L, { magnet_holes: true, scoop: 1 }), project);
+    projectObjects(own, "bin", binParts(own, bin(rect(0, 0, 2, 7)), project));
+    return free();
+  };
   const made = job();
   expect(made).toBeGreaterThan(10);
   expect(job()).toBe(made);
