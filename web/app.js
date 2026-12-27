@@ -1,4 +1,5 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "./src/models.js";
+import { bambuFiles, planPlates, readSettings, stockPrinters, stockSettings } from "./src/bambu.js";
 import { BIN_GAP } from "./src/bins.js";
 import { APART, ASSEMBLY, MIN_HEIGHT, hasJoin, joinLimit } from "./src/geometry.js";
 import { baseplateStl, binObjects, binStls, plateObject, previewBin, previewPlate } from "./src/engine.js";
@@ -175,6 +176,7 @@ ${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split",
 <details><summary>Exact size${icon("down")}</summary><div class="fields two">${num("Bin height", "height", b.height_mm)}${b.scoop > 0 ? num("Scoop size", "scoop", b.scoop * 100, "%") : ""}
 ${num("From left", "body.x", body.x)}${num("From back", "body.y", body.y)}${num("Outside width", "body.w", body.w)}${num("Outside depth", "body.d", body.d)}</div></details>
 <div class="acts">${[["turn", "Turn"], ["copy", "Copy"], ["del", "Delete"]].map(([a, t]) => `<button class="btn" data-act="${a}">${icon(a)}${t}</button>`).join("")}</div>
+<div class="quick-profile">${ownSettings ? `Opens with ${esc(ownSettings.names.join(" · "))}` : printerChoice(state.project.printer)}</div>
 <div class="acts" style="margin-bottom:12px"><button class="btn" data-act="bambu">Save for Bambu Studio</button><button class="btn" data-act="stl">Save STL</button></div>`;
 }
 
@@ -530,15 +532,26 @@ function download(bytes, name, type) {
 }
 
 // Settings from the user's own Bambu Studio project, kept on this device only.
-const SETTINGS = "gridfinity-v2-bambu";
-let ownSettings = null;
-const savedSettings = async () => {
-  try {
-    const text = ownSettings?.text ?? localStorage.getItem(SETTINGS);
-    if (text) ownSettings ??= (await import("./src/bambu.js")).readSettings(text);
-  } catch (error) { console.warn("Saved printer settings could not be read", error); }
-  return ownSettings;
-};
+const SETTINGS = "gridfinity-v2-bambu", STOCK_PRINTER = "gridfinity-v2-stock-printer";
+let ownSettings = null, selectedPrinter;
+try {
+  selectedPrinter = localStorage.getItem(STOCK_PRINTER);
+  const text = localStorage.getItem(SETTINGS);
+  if (text) ownSettings = readSettings(text);
+} catch (error) { console.warn("Saved printer settings could not be read", error); }
+
+function profileFor(printer) {
+  const models = stockPrinters(printer);
+  return ownSettings ?? stockSettings(printer, models.includes(selectedPrinter) ? selectedPrinter : models[0]);
+}
+
+function printerChoice(printer) {
+  const models = stockPrinters(printer);
+  if (!models.length) return `<p>For this bed, add your settings in Print files → Bambu Studio.</p>`;
+  return `<label class="num">Bambu Studio opens with<select class="text" data-field="stockPrinter">${models.map((model) =>
+    `<option${selectedPrinter === model ? " selected" : ""}>${model}</option>`).join("")}</select></label>
+<p>0.4 mm nozzle · 0.20 mm Standard · PLA Basic · Textured PEI · No skirt or brim</p>`;
+}
 
 async function zip(files, name) {
   const { default: JSZip } = await import("jszip");
@@ -569,17 +582,18 @@ async function plateFiles(project) {
 }
 
 /** One Bambu Studio project with every object on as few plates as they need. */
-async function bambuProject(objects, project) {
-  const [{ default: JSZip }, { bambuFiles }] = await Promise.all([import("jszip"), import("./src/bambu.js")]);
+async function bambuProject(objects, project, profile) {
+  const { default: JSZip } = await import("jszip");
   const z = new JSZip();
-  for (const f of bambuFiles(objects, project.printer, await savedSettings())) z.file(f.name, f.text);
+  for (const f of bambuFiles(objects, project.printer, profile)) z.file(f.name, f.text);
   return z.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 4 } });
 }
 
 async function saveBambu() {
   const b = structuredClone(bin()), project = structuredClone(state.project), name = `${fileName(b.name)}.3mf`;
   try {
-    download(await bambuProject(await binObjects(b, project), project), name, "model/3mf");
+    const profile = profileFor(project.printer);
+    download(await bambuProject(await binObjects(b, project), project, profile), name, "model/3mf");
     toast(`Saved ${name}`);
   } catch (error) { console.error(error); toast(`Couldn't make that file. ${error.message}`); }
 }
@@ -616,11 +630,26 @@ async function plateObjects(project) {
   return Promise.all([...sizes.values()].map(async ({ w, d, count }) => ({ ...await plateObject(w, d, project.grid.cell_mm), count })));
 }
 
-function settingsHtml({ bed_x_mm: bx, bed_y_mm: by }) {
+// Show the same local footprints used for the exported build, including turns.
+function platePreview({ plates, items, width, depth }) {
+  const cards = Array.from({ length: plates }, (_, p) => {
+    const onBed = items.filter((item) => item.plate === p);
+    const boxes = onBed.map(({ object, name, x, y, rotated }) => {
+      const [w, d] = rotated ? [...object.size].reverse() : object.size;
+      return `<rect x="${x - w / 2}" y="${depth - y - d / 2}" width="${w}" height="${d}" rx="4"><title>${esc(name)}</title></rect>`;
+    });
+    return `<svg role="img" aria-label="Plate ${p + 1} with ${onBed.length} pieces" viewBox="0 0 ${width} ${depth}">${boxes.join("")}</svg>`;
+  });
+  return `<div class="plate-plan"><b>${items.length} separate ${items.length === 1 ? "object" : "objects"} on ${plates} ${plates === 1 ? "plate" : "plates"}</b>
+<div>${cards.join("")}</div><p>Open as a project in Bambu Studio to keep this layout.</p></div>`;
+}
+
+function settingsHtml(printer) {
+  const { bed_x_mm: bx, bed_y_mm: by } = printer;
   const own = ownSettings;
-  if (!own) return `<div class="own"><p><b>Printer and filament</b> stay as you have them selected in Bambu Studio. It will say the file is not from Bambu Lab; the joins still load.</p><button class="btn" data-act="settings">Add my settings from a project</button></div>`;
+  if (!own) return `<div class="own">${printerChoice(printer)}<button class="btn" data-act="settings">Add my settings from a project</button></div>`;
   const other = own.bed && (Math.abs(own.bed[0] - bx) > 1 || Math.abs(own.bed[1] - by) > 1);
-  return `<div class="own"><p><b>Opening the file selects these settings</b></p><p>${own.names.map(esc).join("<br>")}</p>${other ? `<p class="alert">They are for a ${own.bed.join(" × ")} mm bed, and your drawer is set to ${bx} × ${by} mm.</p>` : ""}
+  return `<div class="own"><p><b>Opening the file selects these settings</b></p><p>${own.names.map(esc).join("<br>")}</p>${other ? `<p class="alert">Packing on the project’s ${own.bed.join(" × ")} mm bed. Drawer splits use ${bx} × ${by} mm.</p>` : ""}
 <div class="acts"><button class="btn" data-act="settings">Replace</button><button class="btn" data-act="noSettings">Remove</button></div></div>`;
 }
 
@@ -629,7 +658,7 @@ async function openPrint() {
   const project = structuredClone(state.project), spans = plateSpans(project), pieces = spans.xs.length * spans.ys.length;
   // Joins need the stronger zones that only a Bambu Studio project can carry.
   const joined = project.buckets.some((b) => isSplit(project, b) && hasJoin(b));
-  const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: !joined } };
+  const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: true } };
   const { bed_x_mm: bx, bed_y_mm: by } = project.printer;
   const stops = findProblems(project).filter((p) => p.stop);
   const count = (list) => list.reduce((sum, o) => sum + (o.count ?? 1), 0);
@@ -639,13 +668,21 @@ async function openPrint() {
     const row = (key, title, note, files, off) => `<label class="check"><input type="checkbox" data-want="${key}"${mine.want[key] ? " checked" : ""}${off ? " disabled" : ""}><span><b>${title}</b><small>${note}</small></span><b>${off ? 0 : files ? count(files) : "…"}</b></label>`;
     const parts = [mine.want.bins && bins, mine.want.plate && plate].filter(Boolean).flat();
     const picked = [...(bambu ? (parts.length ? [{ name: `${fileName(project.name)}.3mf`, objects: parts }] : []) : parts), ...(mine.want.file ? mine.file : [])];
+    let preview = "", issue = "";
+    if (bambu && parts.length) {
+      try {
+        mine.profile = profileFor(project.printer);
+        preview = platePreview(planPlates(parts, project.printer, mine.profile));
+      } catch (error) { issue = error.message; }
+    }
     const ready = bins && plate;
     fill($("print"), `<div class="pad"><div class="head"><h2 id="printTitle" tabindex="-1" autofocus style="font-size:22px">Print files</h2>${iconBtn("close", "dismiss", "Close")}</div>
-${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}<p class="fine">${bambu ? "One project with everything laid out on plates. Joins print solid." : joined ? "For any slicer. Set 100% infill around the joins yourself." : "For any slicer. One file for each piece."}</p>${bambu ? settingsHtml(project.printer) : ""}</div>
-${pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The baseplate fits your ${bx} × ${by} mm bed in one piece.` : `The baseplate is bigger than your ${bx} × ${by} mm bed, so it prints in ${pieces} pieces.`}</p></div>` : ""}
+${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}<p class="fine">${bambu ? "One 3MF project with editable pieces and solid join zones." : joined ? "For any slicer. Set 100% infill around the joins yourself." : "For any slicer. One file for each piece."}</p>${bambu ? settingsHtml(project.printer) : ""}${bambu && mine.settingsError ? `<p role="alert" class="alert">${esc(mine.settingsError)}</p>` : ""}</div>
+${bambu ? preview : pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The baseplate fits your ${bx} × ${by} mm bed in one piece.` : `The baseplate is bigger than your ${bx} × ${by} mm bed, so it prints in ${pieces} pieces.`}</p></div>` : ""}
 <div class="pad">${stops.map((p) => `<p class="alert">${esc(p.text)}</p>`).join("")}${mine.error ? `<p class="alert">${esc(mine.error)}</p>` : ""}
-<div>${row("bins", "Bins", joined ? "Every piece and key" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file", "Open it later to keep editing", mine.file)}</div>
-<div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
+<div>${row("bins", "Bins", joined ? "Every piece and key" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file (.json)", "Reopen your drawer to keep editing", mine.file)}</div>
+${issue ? `<p role="alert" class="alert">${esc(issue)}</p>` : ""}
+<div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length && !issue ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
     mine.picked = picked;
   };
   mine.show = show;
@@ -661,7 +698,6 @@ ${pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The basep
     } catch (error) { console.error(error); mine.error = `Couldn't make the files. ${error.message}`; }
     show();
   };
-  await savedSettings();
   show();
   $("print").showModal();
   await mine.load();
@@ -702,12 +738,14 @@ $("settingsFile").addEventListener("change", async (e) => {
   e.target.value = "";
   if (!f) return;
   try {
-    const [{ default: JSZip }, { readSettings }] = await Promise.all([import("jszip"), import("./src/bambu.js")]);
+    const { default: JSZip } = await import("jszip");
     const zipped = await JSZip.loadAsync(f).catch(() => { throw new Error("That isn't a Bambu Studio project."); });
     ownSettings = readSettings(await zipped.file("Metadata/project_settings.config")?.async("string"));
+    job.settingsError = "";
     try { localStorage.setItem(SETTINGS, ownSettings.text); } catch { /* used until the page closes */ }
     job.show();
-  } catch (error) { console.error(error); toast(error.message); }
+    render();
+  } catch (error) { job.settingsError = error.message; job.show(); }
 });
 
 // ---------- controls ----------
@@ -749,17 +787,17 @@ const actions = {
   stl: saveBin,
   bambu: saveBambu,
   settings: () => $("settingsFile").click(),
-  noSettings: () => { ownSettings = null; try { localStorage.removeItem(SETTINGS); } catch { /* nothing was kept */ } job.show(); },
-  format: (e) => { job.format = e.dataset.v; job.want.file = job.format === "stl"; job.show(); job.load(); },
+  noSettings: () => { job.settingsError = ""; ownSettings = null; try { localStorage.removeItem(SETTINGS); } catch { /* nothing was kept */ } job.show(); render(); },
+  format: (e) => { job.format = e.dataset.v; job.show(); job.load(); },
   open: () => $("file").click(),
   save: () => { download(JSON.stringify(state.project, null, 2), `${fileName(state.project.name)}.json`, "application/json"); $("menu").close(); },
   new: () => replaceProject({ ...blank(), printer: { ...state.project.printer } }, "New drawer. Undo brings the last one back."),
   example: () => replaceProject(exampleProject(blank()), "Example drawer opened."),
   download: async (e) => {
-    const { picked, project } = job;
+    const { picked, project, profile } = job;
     e.disabled = true;
     try {
-      const files = await Promise.all(picked.map(async (f) => (f.objects ? { name: f.name, bytes: await bambuProject(f.objects, project) } : f)));
+      const files = await Promise.all(picked.map(async (f) => (f.objects ? { name: f.name, bytes: await bambuProject(f.objects, project, profile) } : f)));
       if (files.length === 1) download(files[0].bytes, files[0].name, files[0].name.endsWith("json") ? "application/json" : files[0].name.endsWith("3mf") ? "model/3mf" : "model/stl");
       else await zip(files, `${fileName(project.name)}.zip`);
       $("print").close();
@@ -792,6 +830,13 @@ const LIMITS = {
 
 document.addEventListener("change", (e) => {
   const { field, want } = e.target.dataset;
+  if (field === "stockPrinter") {
+    selectedPrinter = e.target.value;
+    try { localStorage.setItem(STOCK_PRINTER, selectedPrinter); } catch { /* session only */ }
+    if ($("print").open) job.show();
+    render();
+    return;
+  }
   if (want) { job.want[want] = e.target.checked; return job.show(); }
   if (!field) return;
   const text = e.target.value.trim();
@@ -828,7 +873,7 @@ document.addEventListener("change", (e) => {
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches("input[data-field]")) e.target.blur(); });
 
 addEventListener("keydown", (e) => {
-  if (e.target.matches("input, textarea") || document.querySelector("dialog[open]")) return;
+  if (e.target.matches("input, textarea, select") || document.querySelector("dialog[open]")) return;
   const mod = e.metaKey || e.ctrlKey, k = e.key.toLowerCase();
   const go = (f) => { e.preventDefault(); f(); };
   if (mod && k === "z") return go(e.shiftKey ? actions.redo : actions.undo);
