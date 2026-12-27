@@ -101,16 +101,17 @@ function common() {
     await printer.selectOption(model);
     const preview = page.locator(".plate-plan");
     await expect(preview).toContainText("18 separate objects", { timeout: 30_000 });
-    await expect(preview.locator("rect")).toHaveCount(18);
+    await expect(preview.locator("path")).toHaveCount(18);
+    await expect(preview).toContainText("Saves 1 plate");
     const expected = await preview.locator("svg").evaluateAll((beds) => beds.map((bed) =>
       Array.from(bed.querySelectorAll("title"), (t) => t.textContent).sort()));
-    expect(expected.length).toBeLessThanOrEqual(10);
+    expect(expected).toHaveLength(9);
     expect(expected.flat().filter((name) => name.startsWith("Baseplate"))).toHaveLength(4);
     expect(await page.locator("#print").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
     await page.locator('[data-want="bins"]').uncheck();
     await expect(preview.locator("svg")).toHaveCount(4);
     await page.locator('[data-want="bins"]').check();
-    await expect(preview.locator("rect")).toHaveCount(18);
+    await expect(preview.locator("path")).toHaveCount(18);
     const all = await saved(page, () => page.locator('[data-act="download"]').click());
     expect(all.name).toBe("workshop-drawer.zip");
     const bundle = await JSZip.loadAsync(all.bytes, { checkCRC32: true });
@@ -118,6 +119,26 @@ function common() {
     const drawer = await bundle.file("workshop-drawer.json").async("string");
     expect(JSON.parse(drawer)).toEqual(await project(page));
     await checkProject({ name: "workshop-drawer.3mf", bytes: await bundle.file("workshop-drawer.3mf").async("nodebuffer") }, model, expected);
+  });
+
+  test("shifts a baseplate seam only when it saves a plate", async ({ page }) => {
+    const drawer = { name: "Seam", drawer: { width_mm: 336, depth_mm: 252, height_mm: 80 }, grid: { cell_mm: 42, clearance_mm: 0.25 },
+      printer: { bed_x_mm: 256, bed_y_mm: 256, bed_z_mm: 256 }, buckets: [
+        { id: "a", name: "Bits", base_cells: { x: 0, y: 0, w: 2, d: 2 }, body_mm: { x: 0.1, y: 0.1, w: 83.8, d: 83.8 }, height_mm: 42 }] };
+    await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(drawer)) });
+    await page.locator('[data-act="print"]:visible').click();
+    await page.locator('[data-act="format"][data-v="bambu"]').click();
+    const preview = page.locator(".plate-plan");
+    await expect(preview).toContainText("3 separate objects on 2 plates");
+    await expect(preview).toContainText("Saves 1 plate");
+    await page.locator('[data-want="bins"]').uncheck();
+    await expect(preview.locator("title")).toHaveText(["Baseplate 4 by 6", "Baseplate 4 by 6 (2)"]);
+    await page.locator('[data-want="bins"]').check();
+    await expect(page.locator("#print")).toContainText("5 × 6, 3 × 6");
+    await page.locator('[data-want="file"]').uncheck();
+    const file = await saved(page, () => page.locator('[data-act="download"]').click());
+    expect(file.name).toBe("seam.3mf");
+    await checkProject(file, "P2S", [["Baseplate 5 by 6"], ["Baseplate 3 by 6", "Bits"]]);
   });
 
   test("a split bin explains its join and saves a Bambu Studio project", async ({ page }) => {

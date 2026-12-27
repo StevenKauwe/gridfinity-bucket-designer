@@ -676,6 +676,42 @@ const flatMesh = (solid) => {
 export const JOIN_LOOPS = 4;
 const ZONE = { sparse_infill_density: "100%", sparse_infill_pattern: "zig-zag" };
 
+// Project the finished solid (including joins and lip) down Z. Bound every
+// connected component in each horizontal band. These rectangles can cover
+// extra material at curves, but never open up space inside a bin wall.
+function footprint(wasm, solid, [w, d]) {
+  const shadow = solid.project();
+  if (shadow.isEmpty() || shadow.area() >= 0.98 * w * d) return;
+  const cuts = [0, d];
+  for (const loop of shadow.toPolygons()) {
+    for (let i = 0; i < loop.length; i++) {
+      const [x, y] = loop[i], [u, v] = loop[(i + 1) % loop.length];
+      // Isolate the transition itself. A tiny sliver of the next arm must
+      // not widen the bounds of an entire band below it.
+      const level = y + d / 2;
+      if (Math.abs(y - v) < 0.001 && Math.abs(x - u) > 5 && level > 0.05 && level < d - 0.05) {
+        cuts.push(level - 0.02, level + 0.02);
+      }
+    }
+  }
+  cuts.sort((a, b) => a - b);
+  const boxes = [];
+  let start = 0;
+  for (const end of cuts) {
+    if (end - start < 0.01 && end !== d) continue;
+    if (end <= start || end > d) continue;
+    const band = wasm.CrossSection.square([w + 2, end - start]).translate([-w / 2 - 1, start - d / 2]);
+    for (const part of shadow.intersect(band).decompose()) {
+      const { min, max } = part.bounds();
+      // Pad the internal boundaries for projection and 3MF rounding.
+      boxes.push({ x: Math.max(0, min[0] + w / 2 - 0.01), right: Math.min(w, max[0] + w / 2 + 0.01),
+        y: Math.max(0, start - 0.01), top: Math.min(d, end + 0.01) });
+    }
+    start = end;
+  }
+  if (boxes.length > 1) return boxes;
+}
+
 /** Objects for a Bambu Studio project: every piece with its join zones, and the loose parts. */
 export function projectObjects(wasm, name, { pieces, loose, regions }) {
   const centred = (solid) => {
@@ -687,7 +723,8 @@ export function projectObjects(wasm, name, { pieces, loose, regions }) {
     const zones = regions.map((r) => r.intersect(wasm.Manifold.cube([size[0] + 2, size[1] + 2, 1e3], true).translate([-move[0], -move[1], 0])))
       .filter((r) => !r.isEmpty() && !r.intersect(piece).isEmpty())
       .map((r) => ({ mesh: flatMesh(r.translate(move)), settings: ZONE }));
-    return { name: pieces.length > 1 ? `${name} part ${i + 1}` : name, size, mesh: flatMesh(piece.translate(move)), zones };
+    const centered = piece.translate(move);
+    return { name: pieces.length > 1 ? `${name} part ${i + 1}` : name, size, mesh: flatMesh(centered), zones, footprint: footprint(wasm, centered, size) };
   });
   for (const { name: label, solid, count } of looseParts(wasm, loose)) {
     const { move, size } = centred(solid);
@@ -759,8 +796,9 @@ export function trackObjects(wasm) {
     }
   };
   wrap(wasm.Manifold, ["cube", "cylinder", "extrude", "union", "hull"]);
-  wrap(wasm.CrossSection, ["evenOdd"]);
-  wrap(wasm.Manifold.prototype, ["translate", "rotate", "subtract", "intersect", "decompose"]);
+  wrap(wasm.CrossSection, ["evenOdd", "square"]);
+  wrap(wasm.CrossSection.prototype, ["translate", "intersect", "decompose"]);
+  wrap(wasm.Manifold.prototype, ["translate", "rotate", "subtract", "intersect", "decompose", "project"]);
   return () => {
     for (const object of live) object.delete();
     const count = live.size;

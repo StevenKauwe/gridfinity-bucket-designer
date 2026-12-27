@@ -1,5 +1,6 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "./src/models.js";
-import { bambuFiles, planPlates, readSettings, stockPrinters, stockSettings } from "./src/bambu.js";
+import { planPlates, projectFiles, readSettings, stockPrinters, stockSettings } from "./src/bambu.js";
+import { baseTiles } from "./src/packing.js";
 import { BIN_GAP } from "./src/bins.js";
 import { APART, ASSEMBLY, MIN_HEIGHT, hasJoin, joinLimit } from "./src/geometry.js";
 import { baseplateStl, binObjects, binStls, plateObject, previewBin, previewPlate } from "./src/engine.js";
@@ -572,20 +573,21 @@ async function binFiles(bins, project) {
 }
 
 async function plateFiles(project) {
-  const { xs, ys } = plateSpans(project), sizes = new Map(), files = [];
-  for (const d of ys) for (const w of xs) sizes.set(`${w}x${d}`, { w, d, count: (sizes.get(`${w}x${d}`)?.count || 0) + 1 });
-  for (const [size, { w, d, count }] of sizes) {
-    const bytes = await baseplateStl(w, d, project.grid.cell_mm);
+  const files = [];
+  for (const { tile: [w, d, cell], count } of baseTiles({ ...plateSpans(project), cell: project.grid.cell_mm })) {
+    const size = `${w}x${d}`;
+    const bytes = await baseplateStl(w, d, cell);
     for (let i = 1; i <= count; i++) files.push({ name: `baseplate-${size}${count > 1 ? `-${i}` : ""}.stl`, bytes });
   }
   return files;
 }
 
-/** One Bambu Studio project with every object on as few plates as they need. */
-async function bambuProject(objects, project, profile) {
+/** Build only the winning tiles and serialize the exact plan shown in the dialog. */
+async function bambuProject(plan) {
   const { default: JSZip } = await import("jszip");
   const z = new JSZip();
-  for (const f of bambuFiles(objects, project.printer, profile)) z.file(f.name, f.text);
+  await Promise.all(plan.tiles.map(async (t) => { t.mesh = (await plateObject(...t.tile)).mesh; }));
+  for (const f of projectFiles(plan)) z.file(f.name, f.text);
   return z.generateAsync({ type: "blob", compression: "DEFLATE", compressionOptions: { level: 4 } });
 }
 
@@ -593,7 +595,7 @@ async function saveBambu() {
   const b = structuredClone(bin()), project = structuredClone(state.project), name = `${fileName(b.name)}.3mf`;
   try {
     const profile = profileFor(project.printer);
-    download(await bambuProject(await binObjects(b, project), project, profile), name, "model/3mf");
+    download(await bambuProject(planPlates(await binObjects(b, project), project.printer, profile)), name, "model/3mf");
     toast(`Saved ${name}`);
   } catch (error) { console.error(error); toast(`Couldn't make that file. ${error.message}`); }
 }
@@ -624,24 +626,20 @@ function plateSvg({ xs, ys }) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Baseplate in ${xs.length * ys.length} pieces">${out}</svg>`;
 }
 
-async function plateObjects(project) {
-  const { xs, ys } = plateSpans(project), sizes = new Map();
-  for (const d of ys) for (const w of xs) sizes.set(`${w}x${d}`, { w, d, count: (sizes.get(`${w}x${d}`)?.count || 0) + 1 });
-  return Promise.all([...sizes.values()].map(async ({ w, d, count }) => ({ ...await plateObject(w, d, project.grid.cell_mm), count })));
-}
-
 // Show the same local footprints used for the exported build, including turns.
-function platePreview({ plates, items, width, depth }) {
+function platePreview({ plates, items, width, depth, baseline }) {
   const cards = Array.from({ length: plates }, (_, p) => {
     const onBed = items.filter((item) => item.plate === p);
-    const boxes = onBed.map(({ object, name, x, y, rotated }) => {
-      const [w, d] = rotated ? [...object.size].reverse() : object.size;
-      return `<rect x="${x - w / 2}" y="${depth - y - d / 2}" width="${w}" height="${d}" rx="4"><title>${esc(name)}</title></rect>`;
+    const paths = onBed.map(({ name, boxes }) => {
+      const path = boxes.map(({ x, y, right, top }) => `M${x} ${depth - top}H${right}V${depth - y}H${x}Z`).join("");
+      return `<path d="${path}"><title>${esc(name)}</title></path>`;
     });
-    return `<svg role="img" aria-label="Plate ${p + 1} with ${onBed.length} pieces" viewBox="0 0 ${width} ${depth}">${boxes.join("")}</svg>`;
+    return `<svg role="img" aria-label="Plate ${p + 1} with ${onBed.length} pieces" viewBox="0 0 ${width} ${depth}">${paths.join("")}</svg>`;
   });
+  const saved = baseline - plates;
+  const note = saved > 0 ? `Saves ${saved} ${saved === 1 ? "plate" : "plates"} over the standard layout. ` : "";
   return `<div class="plate-plan"><b>${items.length} separate ${items.length === 1 ? "object" : "objects"} on ${plates} ${plates === 1 ? "plate" : "plates"}</b>
-<div>${cards.join("")}</div><p>Open as a project in Bambu Studio to keep this layout.</p></div>`;
+<div>${cards.join("")}</div><p>${note}Open as a project in Bambu Studio to keep this layout.</p></div>`;
 }
 
 function settingsHtml(printer) {
@@ -656,6 +654,7 @@ function settingsHtml(printer) {
 let job = null;
 async function openPrint() {
   const project = structuredClone(state.project), spans = plateSpans(project), pieces = spans.xs.length * spans.ys.length;
+  const base = { ...spans, cell: project.grid.cell_mm };
   // Joins need the stronger zones that only a Bambu Studio project can carry.
   const joined = project.buckets.some((b) => isSplit(project, b) && hasJoin(b));
   const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: true } };
@@ -667,12 +666,14 @@ async function openPrint() {
     const bambu = mine.format === "bambu", { bins, plate } = mine.made[mine.format] ?? {};
     const row = (key, title, note, files, off) => `<label class="check"><input type="checkbox" data-want="${key}"${mine.want[key] ? " checked" : ""}${off ? " disabled" : ""}><span><b>${title}</b><small>${note}</small></span><b>${off ? 0 : files ? count(files) : "…"}</b></label>`;
     const parts = [mine.want.bins && bins, mine.want.plate && plate].filter(Boolean).flat();
-    const picked = [...(bambu ? (parts.length ? [{ name: `${fileName(project.name)}.3mf`, objects: parts }] : []) : parts), ...(mine.want.file ? mine.file : [])];
-    let preview = "", issue = "";
+    const picked = [...(bambu ? [] : parts), ...(mine.want.file ? mine.file : [])];
+    let preview = "", issue = "", split = spans;
     if (bambu && parts.length) {
       try {
-        mine.profile = profileFor(project.printer);
-        preview = platePreview(planPlates(parts, project.printer, mine.profile));
+        const plan = planPlates(mine.want.bins ? bins : [], project.printer, profileFor(project.printer), mine.want.plate && pieces ? base : undefined);
+        split = plan.spans ?? spans;
+        preview = platePreview(plan);
+        picked.unshift({ name: `${fileName(project.name)}.3mf`, plan });
       } catch (error) { issue = error.message; }
     }
     const ready = bins && plate;
@@ -680,7 +681,7 @@ async function openPrint() {
 ${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}<p class="fine">${bambu ? "One 3MF project with editable pieces and solid join zones." : joined ? "For any slicer. Set 100% infill around the joins yourself." : "For any slicer. One file for each piece."}</p>${bambu ? settingsHtml(project.printer) : ""}${bambu && mine.settingsError ? `<p role="alert" class="alert">${esc(mine.settingsError)}</p>` : ""}</div>
 ${bambu ? preview : pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The baseplate fits your ${bx} × ${by} mm bed in one piece.` : `The baseplate is bigger than your ${bx} × ${by} mm bed, so it prints in ${pieces} pieces.`}</p></div>` : ""}
 <div class="pad">${stops.map((p) => `<p class="alert">${esc(p.text)}</p>`).join("")}${mine.error ? `<p class="alert">${esc(mine.error)}</p>` : ""}
-<div>${row("bins", "Bins", joined ? "Every piece and key" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(spans.ys.flatMap((d) => spans.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file (.json)", "Reopen your drawer to keep editing", mine.file)}</div>
+<div>${row("bins", "Bins", joined ? "Every piece and key" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(split.ys.flatMap((d) => split.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file (.json)", "Reopen your drawer to keep editing", mine.file)}</div>
 ${issue ? `<p role="alert" class="alert">${esc(issue)}</p>` : ""}
 <div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length && !issue ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
     mine.picked = picked;
@@ -693,7 +694,7 @@ ${issue ? `<p role="alert" class="alert">${esc(issue)}</p>` : ""}
     mine.error = "";
     try {
       const [bins, plate] = await Promise.all(format === "stl" ? [binFiles(project.buckets, project), plateFiles(project)]
-        : [Promise.all(project.buckets.map((b) => binObjects(b, project))).then((all) => all.flat()), plateObjects(project)]);
+        : [Promise.all(project.buckets.map((b) => binObjects(b, project))).then((all) => all.flat()), baseTiles(base)]);
       mine.made[format] = { bins, plate };
     } catch (error) { console.error(error); mine.error = `Couldn't make the files. ${error.message}`; }
     show();
@@ -794,10 +795,10 @@ const actions = {
   new: () => replaceProject({ ...blank(), printer: { ...state.project.printer } }, "New drawer. Undo brings the last one back."),
   example: () => replaceProject(exampleProject(blank()), "Example drawer opened."),
   download: async (e) => {
-    const { picked, project, profile } = job;
+    const { picked, project } = job;
     e.disabled = true;
     try {
-      const files = await Promise.all(picked.map(async (f) => (f.objects ? { name: f.name, bytes: await bambuProject(f.objects, project, profile) } : f)));
+      const files = await Promise.all(picked.map(async (f) => (f.plan ? { name: f.name, bytes: await bambuProject(f.plan) } : f)));
       if (files.length === 1) download(files[0].bytes, files[0].name, files[0].name.endsWith("json") ? "application/json" : files[0].name.endsWith("3mf") ? "model/3mf" : "model/stl");
       else await zip(files, `${fileName(project.name)}.zip`);
       $("print").close();

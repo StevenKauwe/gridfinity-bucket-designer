@@ -21,8 +21,17 @@ includes a 3MF and your editable drawer JSON. Uncheck **Project file (.json)** f
 
 Extract the ZIP and **open the 3MF as a project** in Studio. Importing geometry alone
 can discard its plates. Each piece, including each copy of a key or baseplate tile,
-has its own object. The layout uses rectangular footprints, allows quarter turns and
-leaves 6 mm between pieces. Join modifiers stay attached to the matching object.
+has its own object. Join modifiers stay attached to the matching object.
+
+The Bambu preview and download share one layout. The planner projects the finished
+bins onto the bed, covers each arm with conservative rectangles and tries several
+orders and quarter turns. This lets a smaller bin use the open corner of an L
+while preserving 6 mm between pieces. It also tries moving baseplate seams by
+whole cells without adding cuts. The original balanced split wins ties. STL files
+keep their balanced splits and the drawer JSON stays unchanged.
+
+The preview reports plates saved against the original largest-first rectangular
+layout. The search is bounded, so a better arrangement may still exist.
 
 The built-in choices reference the installed P2S or A1 presets for 256 mm beds and
 A1 mini for 180 mm beds. They use a 0.4 mm nozzle, 0.20 mm Standard, PLA Basic and
@@ -49,7 +58,8 @@ To also slice the real desktop and mobile downloads with Bambu Studio, set
 `BAMBU_STUDIO` to the absolute path of its CLI executable before running
 `npm run test:e2e`. The optional checks use isolated data directories and turn
 off automatic arrangement and orientation. They compare native plate membership,
-object identities, bed bounds and spacing against the browser preview. The CLI
+object identities and bounds against the preview and exported transforms. The
+browser suite checks spacing on the downloaded meshes, including nested parts. The CLI
 may fall back to generic settings when it lacks expanded system presets. These
 local test slices are for layout verification only.
 
@@ -63,6 +73,7 @@ src/viewer.js                   3D view
 src/plan.js, layout.js, bins.js the drawer plan and its rules
 src/models.js, split.js         project format, and where parts are cut for the bed
 src/bambu.js                    Bambu Studio projects
+src/packing.js                  print bed layout and baseplate split choices
 vendor/manifold/                Manifold build
 v2/                             forwards the designer's earlier address
 ```
