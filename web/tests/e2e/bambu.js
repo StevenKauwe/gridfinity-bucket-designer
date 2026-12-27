@@ -48,6 +48,8 @@ export async function checkProject(download, model, expected) {
   const profile = JSON.parse(await zip.file("Metadata/project_settings.config").async("string"));
   expect(profile.printer_model).toBe(`Bambu Lab ${model}`);
   const xml = await zip.file("Metadata/model_settings.config").async("string");
+  expect(xml).not.toMatch(/modifier_part|wall_loops|sparse_infill|Join zone/);
+  expect(xml.match(/subtype="normal_part"/g)).toHaveLength(expected.flat().length);
   const names = new Map([...xml.matchAll(/<object id="(\d+)"><metadata key="name" value="([^"]+)"/g)].map((m) => [m[1], m[2]]));
   const plates = [...xml.matchAll(/<plate>(.*?)<\/plate>/g)].map((m) =>
     [...m[1].matchAll(/key="object_id" value="(\d+)"/g)].map((v) => names.get(v[1])).sort());

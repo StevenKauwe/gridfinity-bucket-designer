@@ -10,7 +10,7 @@ static: everything runs in the browser, with no build step.
 - A bin bigger than the print bed is cut into pieces that lock together with pins,
   butterflies and wall keys, or is cut flat with no join. The clearances are `FIT` in
   `src/geometry.js`, set from test prints.
-- Files are saved as a Bambu Studio project, with the join zones printed solid, or as STL.
+- Files are saved as a Bambu Studio project or individual STLs.
 - The drawer is kept in the browser and can be saved as a JSON project file.
 
 ## Print files
@@ -21,7 +21,16 @@ includes a 3MF and your editable drawer JSON. Uncheck **Project file (.json)** f
 
 Extract the ZIP and **open the 3MF as a project** in Studio. Importing geometry alone
 can discard its plates. Each piece, including each copy of a key or baseplate tile,
-has its own object. Join modifiers stay attached to the matching object.
+has its own object. The designer adds no strength modifiers or per-object wall
+overrides. The stock 0.20 mm Standard presets use two walls. Imported settings
+keep their own wall and infill choices.
+
+Tap a numbered plate to see the pieces, keys and baseplate tiles on it. The
+drawer map and print plates use the same color and number for each bin. Letters
+mark its sections, so 2A and 2B are the two pieces of bin 2. Dashed lines show
+where to join them. The list also shows where the other pieces and keys are.
+Selecting a plate only changes the preview. The 3MF includes every displayed
+plate and the colors do not change filament settings.
 
 The Bambu preview and download share one layout. The planner projects the finished
 bins onto the bed, covers each arm with conservative rectangles and tries several

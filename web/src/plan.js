@@ -18,7 +18,7 @@ export function roundPath(points, r) {
   return `${parts.join("")}Z`;
 }
 
-function outlinePath(bin, cell, inset, r, dy = 0) {
+export function outlinePath(bin, cell, inset, r, dy = 0) {
   return cellGroups(bin.cells_xy).flatMap((g) => binOutline(g, bin, cell).loops).map((loop) => roundPath(
     loop.map((c) => [c.x + (-c.py - c.dy) * inset, -(c.y + (c.px + c.dx) * inset) + dy]), r)).join("");
 }
