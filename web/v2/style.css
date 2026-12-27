@@ -55,6 +55,9 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 #fit { position: absolute; right: 12px; bottom: 12px; background: var(--paper); height: 44px; }
 #space { border-radius: 12px; overflow: hidden; } #canvas3d, #canvas3d canvas { position: absolute; inset: 0; display: block; touch-action: none; }
 #busy3d { position: absolute; bottom: 16px; left: 50%; translate: -50% 0; margin: 0; padding: 8px 16px; border-radius: 99px; background: var(--paper); font-weight: 500; white-space: nowrap; }
+#build { position: absolute; inset: auto 0 0; height: 76px; display: flex; gap: 10px; align-items: center; padding: 0 16px 0 8px; background: var(--paper); border-radius: 12px; } #build > div { flex: 1; min-width: 0; }
+#build p { font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } #build input { display: block; width: 100%; height: 32px; margin: 0; accent-color: var(--hot); touch-action: none; } #build .icon { width: 52px; height: 52px; background: var(--ink); color: #fff; }
+#space:has(#build:not([hidden])) #canvas3d { bottom: 84px; } #space:has(#build:not([hidden])) #busy3d { bottom: 100px; }
 #tools { width: 100%; max-width: 420px; } #tools p { margin-top: 6px; text-align: center; font-size: 14px; color: var(--quiet); }
 
 #left, #right { min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
@@ -90,7 +93,7 @@ h2 { font-size: 18px; font-weight: 700; }
 .switch i { width: 46px; height: 28px; flex: none; border-radius: 14px; background: #7f8c91; padding: 3px; transition: background .15s; } .switch i::before { content: ""; display: block; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .15s; }
 .switch[aria-checked="true"] i { background: var(--ink); } .switch[aria-checked="true"] i::before { transform: translateX(18px); }
 details { border-top: 1px solid var(--line); margin-top: 6px; padding: 4px 0 8px; } summary { min-height: 44px; display: flex; align-items: center; justify-content: space-between; font-weight: 500; cursor: pointer; list-style: none; border-radius: 8px; } summary::-webkit-details-marker { display: none; } summary svg { width: 20px; } details[open] summary svg { transform: rotate(180deg); }
-.join { margin: 4px 0 12px; }
+.join { display: grid; gap: 8px; margin: 4px 0 14px; } .join .btn { height: 44px; }
 .acts { display: flex; gap: 8px; margin-top: 8px; } .acts .btn { flex: 1; padding: 0 8px; }
 .wide { width: 100%; }
 #mini3d { position: relative; height: 230px; border-radius: 12px; background: var(--ground); overflow: hidden; margin: 6px 0 4px; } #mini3d canvas { display: block; touch-action: none; }

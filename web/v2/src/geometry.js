@@ -382,7 +382,7 @@ export function buildBin(wasm, bucket, cell, nearCut) {
  * beside the rail at the foot of a wall key, and beside a floor key, which is a little too
  * big on purpose.
  */
-export const FIT = { rod: 0.075, rail: 0.1, floor: -0.03 };
+export const FIT = { rod: 0.06, rail: 0.05, floor: -0.03 };
 const JOIN = { reach: 8, endGap: 0.15, thick: 10, taper: 4, narrow: 0.1, bed: 0.35 };
 const ROD = { waist: 2.6, bulge: 3.9, apart: 12.6 };
 const BUTTERFLY = { waist: 2.8, tip: 5.8, wing: 7.5, deep: 4.2, room: 0.5, sink: 0.2, slope: Math.tan(Math.PI / 30) };
@@ -538,6 +538,9 @@ function join(wasm, bucket, cell, seam, others, fit) {
 }
 const rodReach = (cell) => Math.min(JOIN.reach, cell / 2 - GAP - 2.95 - 1.5);
 
+/** A split bin gets the join unless it asks for plain cuts. */
+export const hasJoin = (bucket) => bucket.split?.join !== "none";
+
 /**
  * Where a bin is cut, as [cell, cells, start, size] per piece and axis, or null for
  * a bin that stays whole. A join needs a cut in the middle of a cell and bed room for
@@ -550,7 +553,7 @@ function splitRanges(bucket, project) {
   if (!bucket.split?.enabled || bucket.split.strategy !== "naive" || (body.w <= bedX && body.d <= bedY)) return null;
   const axis = (baseStart, baseCount, bodyStart, bodySize, bedSize) => {
     const plain = splitAxisOnBaseCells({ baseStart, baseCount, bodyStart, bodySize, bedSize, cell });
-    if (plain.length === 1) return { spans: plain, joined: false };
+    if (plain.length === 1 || !hasJoin(bucket)) return { spans: plain, joined: false };
     const spans = [], end = bodyStart + bodySize;
     let start = bodyStart, from = baseStart;
     while (end - start > bedSize - 1) {
@@ -571,7 +574,7 @@ function splitRanges(bucket, project) {
 /** Why a split bin cannot get all of the join it asks for: "room", "low" or null. */
 export function joinLimit(bucket, project) {
   const ranges = splitRanges(bucket, project);
-  if (!ranges) return null;
+  if (!ranges || !hasJoin(bucket)) return null;
   if ([ranges.x, ranges.y].some((r) => r.spans.length > 1 && !r.joined)) return "room";
   const lip = bucket.include_lip !== false, height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
   return railTop(height, lip) - BASE_H < RAIL.shortest ? "low" : null;
@@ -583,11 +586,12 @@ export function joinLimit(bucket, project) {
  *   pieces   solids to print as they stand
  *   loose    keys, seated, as { solid, kind, rail }; `looseParts` has them ready to print
  *   regions  zones around the joins to print solid
+ *   cuts     where the bin is cut, as { x, y } positions
  */
 export function binParts(wasm, bucket, project, fit = FIT) {
   const cell = project.grid.cell_mm;
   const ranges = splitRanges(bucket, project);
-  if (!ranges) return { pieces: buildBin(wasm, bucket, cell), loose: [], regions: [] };
+  if (!ranges) return { pieces: buildBin(wasm, bucket, cell), loose: [], regions: [], cuts: { x: [], y: [] } };
   const { Manifold } = wasm, { x, y } = ranges;
   const cutsX = x.spans.slice(1).map(([, , at]) => at), cutsY = y.spans.slice(1).map(([, , at]) => -at);
   const near = rodReach(cell) + JOIN.endGap + 3.6;
@@ -625,14 +629,32 @@ export function binParts(wasm, bucket, project, fit = FIT) {
   };
   const strips = cutAlong(solids, "x", cutsX, x.joined, y.joined ? cutsY : []);
   const pieces = cutAlong(strips, "y", cutsY, y.joined, x.joined ? cutsX : []);
-  return { pieces: pieces.flatMap((p) => p.decompose()), loose, regions };
+  return { pieces: pieces.flatMap((p) => p.decompose()), loose, regions, cuts: { x: cutsX, y: cutsY } };
+}
+
+/**
+ * How the parts of a split bin go together, for the 3D view: one list of moves for each
+ * piece, then for each loose key. A move is [step, x, y, z], how far away a part is before
+ * that step. The steps run in the order of ASSEMBLY, so pins only ever slide straight in.
+ */
+export const ASSEMBLY = ["y", "x", "floor", "wall"];
+export function assembly({ pieces, loose, cuts }, apart = 36) {
+  const top = Math.max(...pieces.map((p) => p.boundingBox().max[2]));
+  const away = (at, middle) => (at.filter((v) => v < middle).length - at.length / 2) * apart;
+  return [
+    ...pieces.map((p) => {
+      const { min, max } = p.boundingBox();
+      return [["y", 0, away(cuts.y, (min[1] + max[1]) / 2), 0], ["x", away(cuts.x, (min[0] + max[0]) / 2), 0, 0]].filter((m) => m[1] || m[2]);
+    }),
+    ...loose.map(({ kind }) => [[kind, 0, 0, top + 10]]),
+  ];
 }
 
 /** The loose keys as they print, one of each kind: [{ name, solid, count }]. */
 export function looseParts(wasm, loose) {
   const kinds = new Map();
   for (const { kind, rail } of loose) {
-    if (!kinds.has(kind)) kinds.set(kind, { name: `${kind} key`, count: 0, solid: rail ? wallKey(wasm, rail) : floorKey(wasm) });
+    if (!kinds.has(kind)) kinds.set(kind, { name: rail ? "wall key" : "butterfly", count: 0, solid: rail ? wallKey(wasm, rail) : floorKey(wasm) });
     kinds.get(kind).count++;
   }
   return [...kinds.values()];

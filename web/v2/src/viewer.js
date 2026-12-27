@@ -1,6 +1,7 @@
 // A 3D stage that draws only when something changes, to spare phone batteries.
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { ASSEMBLY } from "./geometry.js";
 
 export class Viewer {
   constructor(host, { onPick } = {}) {
@@ -45,29 +46,51 @@ export class Viewer {
     this.draw();
   }
 
-  /** items: [{ id, positions, color }]. The camera only moves when `subject` changes. */
-  show(items, subject) {
+  /**
+   * items: [{ id, positions, color, moves }]. The camera only moves when `subject` changes.
+   * `built` runs from 0, all apart, to 1. With `spread` the camera leaves room for both.
+   */
+  show(items, subject, { built = 1, spread = false } = {}) {
+    this.steps = ASSEMBLY.filter((s) => items.some((i) => i.moves?.some((m) => m[0] === s)));
+    this.spread = spread;
     for (const m of this.meshes) { this.scene.remove(m); m.geometry.dispose(); m.material.dispose(); }
-    this.meshes = items.map(({ id, positions, color }) => {
+    this.meshes = items.map(({ id, positions, color, moves = [] }) => {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
       geometry.computeVertexNormals(); // unshared corners, so faces stay flat
       const mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color, roughness: 0.75 }));
-      mesh.userData.id = id;
+      Object.assign(mesh.userData, { id, moves });
       this.scene.add(mesh);
       return mesh;
     });
+    this.build(built);
     if (subject !== this.subject) {
       this.subject = subject;
       this.moved = false;
       this.frame();
     }
+  }
+
+  /** Put every part where it is when `built` of the assembly is done. */
+  build(built) {
+    this.built = built;
+    for (const m of this.meshes) {
+      m.position.set(0, 0, 0);
+      for (const [step, x, y, z] of m.userData.moves) {
+        const left = 1 - THREE.MathUtils.smoothstep(built * this.steps.length - this.steps.indexOf(step), 0.1, 0.9);
+        m.position.x += x * left; m.position.y += y * left; m.position.z += z * left;
+      }
+    }
     this.draw();
   }
 
   frame() {
-    const box = new THREE.Box3();
-    for (const m of this.meshes) box.expandByObject(m);
+    const box = new THREE.Box3(), { built } = this;
+    for (const at of this.spread ? [0, 1] : [built]) {
+      this.build(at);
+      for (const m of this.meshes) box.expandByObject(m);
+    }
+    this.build(built);
     if (box.isEmpty()) return;
     const ball = box.getBoundingSphere(new THREE.Sphere());
     const half = THREE.MathUtils.degToRad(this.camera.fov / 2);

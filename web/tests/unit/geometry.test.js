@@ -5,7 +5,7 @@ import Module from "../../v2/vendor/manifold/manifold.js";
 import { defaultProject } from "../../src/models.js";
 import { fittedBody, newBin } from "../../v2/src/bins.js";
 import { bambuFiles, layOut, readSettings } from "../../v2/src/bambu.js";
-import { LIP_H, binParts, binPieces, buildBaseplate, buildBin, cellGroups, joinLimit, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "../../v2/src/geometry.js";
+import { ASSEMBLY, assembly, LIP_H, binParts, binPieces, buildBaseplate, buildBin, cellGroups, joinLimit, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "../../v2/src/geometry.js";
 
 let wasm;
 beforeAll(async () => { wasm = await Module(); wasm.setup(); });
@@ -185,6 +185,31 @@ describe("splitting for the print bed", () => {
       span[side] = 4; from[side] = min[side] - 1.5; span[a] = max[a] - min[a] - 1; from[a] = min[a] + 0.5;
       const volume = (s) => s.intersect(wasm.Manifold.cube(span).translate(from)).volume();
       expect(volume(union([all, key])) / volume(buildBin(wasm, b, 42)[0])).toBeGreaterThan(0.85);
+    }
+  });
+
+  it("a bin without the join gets flat cuts and nothing loose", () => {
+    const b = bin(rect(0, 0, 2, 7)), flat = { ...b, split: { ...b.split, join: "none" } };
+    const { pieces, loose, regions } = binParts(wasm, flat, project);
+    expect([pieces.length, loose.length, regions.length]).toEqual([2, 0, 0]);
+    expect(overlap(...pieces)).toBeLessThan(0.01);
+    const [cut, other] = pieces.map((p) => p.boundingBox()).sort((p, q) => q.max[1] - p.max[1]);
+    expect(cut.min[1]).toBeCloseTo(other.max[1], 3);
+    expect(joinLimit(flat, project)).toBe(null);
+  });
+
+  it("the 3D assembly brings every part in without passing through another", () => {
+    for (const [cells, extra] of [[rect(0, 0, 2, 7), {}], [rect(0, 0, 7, 7), {}], [rect(0, 0, 2, 13), {}]]) {
+      const parts = binParts(wasm, bin(cells, extra), project), solids = [...parts.pieces, ...parts.loose.map((l) => l.solid)], moves = assembly(parts);
+      expect(moves.length).toBe(solids.length);
+      const steps = ASSEMBLY.filter((s) => moves.some((m) => m.some(([step]) => step === s)));
+      for (let t = 0; t <= steps.length; t += 0.25) {
+        const at = solids.map((s, i) => moves[i].reduce((p, [step, ...by]) => { const left = 1 - Math.min(1, Math.max(0, t - steps.indexOf(step))); return p.translate(by.map((v) => v * left)); }, s));
+        const pieces = at.slice(0, parts.pieces.length);
+        for (let i = 0; i < pieces.length; i++) for (let j = 0; j < i; j++) expect(overlap(pieces[i], pieces[j])).toBeLessThan(0.01);
+        const all = union(pieces);
+        parts.loose.forEach(({ kind }, i) => { if (kind === "wall") expect(overlap(all, at[pieces.length + i])).toBeLessThan(0.01); });
+      }
     }
   });
 

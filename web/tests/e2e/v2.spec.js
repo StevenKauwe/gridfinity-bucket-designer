@@ -94,11 +94,27 @@ function common() {
       { id: "a", name: "Pens", base_cells: { x: 0, y: 0, w: 1, d: 7 }, body_mm: { x: 0.1, y: 0.1, w: 41.8, d: 293.8 }, height_mm: 42, split: { enabled: true, strategy: "naive", parts: [] } }] };
     await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(big)) });
     await page.locator('[data-act="pick"][data-id="a"]:visible').click();
-    await expect(page.locator(".join")).toContainText("slide a key down each wall");
+    await expect(page.locator(".join")).toContainText("wall keys lock the pieces");
     const stl = await saved(page, () => page.locator('[data-act="stl"]').click());
-    expect(Object.keys((await JSZip.loadAsync(stl.bytes)).files).sort()).toEqual(["pens-floor-key-print-1.stl", "pens-part-1.stl", "pens-part-2.stl", "pens-wall-key-print-2.stl"]);
+    expect(Object.keys((await JSZip.loadAsync(stl.bytes)).files).sort()).toEqual(["pens-butterfly-print-1.stl", "pens-part-1.stl", "pens-part-2.stl", "pens-wall-key-print-2.stl"]);
     const one = await saved(page, () => page.locator('[data-act="bambu"]').click());
     expect(one.name).toBe("pens.3mf");
+    // The 3D view plays the assembly, and the slider takes it apart again.
+    await page.locator('[data-act="assemble"]').click();
+    await expect(page.locator("#buildStep")).toHaveText("1. Push the 2 pieces together");
+    await expect(page.locator("#buildStep")).toHaveText("Put together", { timeout: 15000 });
+    await page.locator("#built").fill("0.5");
+    await expect(page.locator("#buildStep")).toHaveText("2. Press the butterfly into the floor");
+    await page.locator("#built").fill("0.9");
+    await expect(page.locator("#buildStep")).toHaveText("3. Slide the 2 wall keys down from the top");
+    // Without a join there are only the pieces.
+    await page.locator('[data-act="join"][data-v="none"]').click();
+    await expect(page.locator(".join")).toContainText("Flat cuts");
+    const flat = await saved(page, () => page.locator('[data-act="stl"]').click());
+    expect(Object.keys((await JSZip.loadAsync(flat.bytes)).files).sort()).toEqual(["pens-part-1.stl", "pens-part-2.stl"]);
+    await page.locator('[data-act="join"][data-v="lock"]').click();
+    await page.locator('[data-act="view"][data-v="plan"]:visible').click();
+    await expect(page.locator("#build")).toBeHidden();
     await page.locator('[data-act="print"]:visible').click();
     const button = page.locator('[data-act="download"]');
     await expect(button).toHaveText("Download long.3mf");

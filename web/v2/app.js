@@ -1,6 +1,6 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "../src/models.js";
 import { BIN_GAP } from "./src/bins.js";
-import { MIN_HEIGHT, joinLimit } from "./src/geometry.js";
+import { ASSEMBLY, MIN_HEIGHT, hasJoin, joinLimit } from "./src/geometry.js";
 import { baseplateStl, binObjects, binStls, plateObject, previewBin, previewPlate } from "./src/engine.js";
 import { FRAME, esc, miniShape, planSvg, roundPath } from "./src/plan.js";
 import {
@@ -11,7 +11,7 @@ import {
 
 const $ = (id) => document.getElementById(id);
 const STORE = "gridfinity-v2";
-const HOT = 0xff6b1a, GREY = 0xc9d1d4, DARK = 0x353e42, KEY = 0x1f7a8c;
+const HOT = 0xff6b1a, PALE = 0xffb185, GREY = 0xc9d1d4, DARK = 0x353e42, KEY = 0x1f7a8c;
 const desk = matchMedia("(min-width: 1000px)");
 
 const state = { project: load(), selected: null, tool: "draw", view: "plan", scope: "drawer", undo: [], redo: [], zoom: null };
@@ -92,6 +92,7 @@ const ICON = {
   draw: "M4 6h16v12H4zM12 9v6M9 12h6", shape: "M4 4h8v8h8v8H4z", erase: "m8 19-5-5 10-10 7 7-8 8zM8 19h12",
   turn: "M19 12a7 7 0 1 1-2-5M19 4v4h-4", copy: "M8 8h12v12H8zM16 8V4H4v12h4", del: "M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13",
   close: "m6 6 12 12M18 6 6 18", down: "m6 9 6 6 6-6", ok: "m5 12 5 5 9-10", minus: "M6 12h12", plus: "M6 12h12M12 6v12",
+  play: "M8 5v14l11-7z", pause: "M9 5v14M15 5v14",
   warn: "M12 4 3 20h18zM12 10v4M12 17v.01",
 };
 const icon = (name) => `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="${ICON[name]}"/></svg>`;
@@ -141,10 +142,13 @@ ${buckets.map((b) => `<li><button class="row" data-act="pick" data-id="${esc(b.i
 
 const isSplit = (project, b) => tooBigForBed(project, b) && !!b.split?.enabled && b.split.strategy === "naive";
 const JOIN_NOTE = {
-  room: "A piece fills the bed, so there is no room for a join there. That cut stays plain.",
-  low: "Push the pieces together and press a key into the floor. This bin is too low for keys on its walls.",
-  null: "Push the pieces together, press the keys into the floor, then slide a key down each wall.",
+  none: "Flat cuts with nothing to hold them. Glue the pieces, or set them side by side.",
+  room: "A piece fills the bed, so there is no room for a join there. That cut stays flat.",
+  low: "Pins and butterflies hold the floor. This bin is too low for keys on its walls.",
+  null: "Pins, butterflies and wall keys lock the pieces together. Your print files include them all.",
 };
+const joinHtml = (b) => `<div class="join">${seg("Join between the pieces", "join", [["lock", "Lock together"], ["none", "No join"]], hasJoin(b) ? "lock" : "none")}
+<p class="fine">${JOIN_NOTE[hasJoin(b) ? joinLimit(b, state.project) : "none"]}</p><button class="btn" data-act="assemble">${icon("play")}Show how it goes together</button></div>`;
 
 function inspectHtml(b, problems) {
   if (!b) return `<div class="empty"><h2>No bin selected</h2><p>Click a bin to change its size, or drag across empty cells to add one.</p></div>`;
@@ -164,7 +168,7 @@ function inspectHtml(b, problems) {
 ${toggle("Stacking lip", "lip", b.include_lip !== false)}${toggle("Magnet holes", "magnet", b.magnet_holes, "For 6 × 2 mm magnets")}${toggle("Screw holes", "screw", b.screw_holes, "For M3 screws")}
 ${holes ? toggle("Holes in outer corners only", "corners", b.only_corners_holes) : ""}${toggle("Scoop", "scoop", b.scoop > 0, "A curved front, to slide small parts out")}
 ${spare ? toggle("Reach the drawer edge", "reach", isReaching(state.project, b), `Widens the bin to use the ${spare} mm gap`) : ""}
-${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split", isSplit(state.project, b)) : ""}${isSplit(state.project, b) ? `<p class="fine join">${JOIN_NOTE[joinLimit(b, state.project)]}</p>` : ""}
+${tooBigForBed(state.project, b) ? toggle("Split to fit the print bed", "split", isSplit(state.project, b)) : ""}${isSplit(state.project, b) ? joinHtml(b) : ""}
 <details><summary>Exact size${icon("down")}</summary><div class="fields two">${num("Bin height", "height", b.height_mm)}${b.scoop > 0 ? num("Scoop size", "scoop", b.scoop * 100, "%") : ""}
 ${num("From left", "body.x", body.x)}${num("From back", "body.y", body.y)}${num("Outside width", "body.w", body.w)}${num("Outside depth", "body.d", body.d)}</div></details>
 <div class="acts">${[["turn", "Turn"], ["copy", "Copy"], ["del", "Delete"]].map(([a, t]) => `<button class="btn" data-act="${a}">${icon(a)}${t}</button>`).join("")}</div>
@@ -197,6 +201,7 @@ ${iconBtn("undo", "undo", "Undo", !state.undo.length)}${iconBtn("redo", "redo", 
     : `${seg("Tool", "tool", [["draw", "Draw", "draw"], ["shape", "Shape", "shape"], ["erase", "Erase", "erase"]], tool)}<p class="desk">${HINT[tool]}</p>`);
   $("plan").hidden = view !== "plan";
   $("space").hidden = view === "plan";
+  if (view !== "3d" || state.scope !== "bin" || !b || !isSplit(project, b) || building.id !== b.id) stopBuilding();
   $("mini3d").hidden = !(desk.matches && b && view === "plan");
   if (view === "plan") renderPlan(problems);
   if (view === "3d" || !$("mini3d").hidden) schedule3d();
@@ -399,7 +404,7 @@ const meshes = new Map();
 
 function meshFor(b) {
   const { grid, printer } = state.project;
-  const key = JSON.stringify([b.cells_xy, b.base_cells, b.body_mm, b.height_mm, b.include_lip, b.magnet_holes, b.screw_holes, b.only_corners_holes, b.scoop, b.split?.enabled, b.split?.strategy, grid.cell_mm, printer.bed_x_mm, printer.bed_y_mm]);
+  const key = JSON.stringify([b.cells_xy, b.base_cells, b.body_mm, b.height_mm, b.include_lip, b.magnet_holes, b.screw_holes, b.only_corners_holes, b.scoop, b.split?.enabled, b.split?.strategy, b.split?.join, grid.cell_mm, printer.bed_x_mm, printer.bed_y_mm]);
   if (!meshes.has(key)) {
     if (meshes.size > 150) meshes.delete(meshes.keys().next().value);
     meshes.set(key, previewBin(b, state.project).catch((error) => { meshes.delete(key); throw error; }));
@@ -421,6 +426,51 @@ function plate() {
   return plateMesh;
 }
 
+// How far the split bin in the 3D view is put together: 0 is all apart, 1 is done.
+const building = { id: null, built: 1, spread: false, frame: 0, parts: [] };
+
+function stopBuilding() {
+  cancelAnimationFrame(building.frame);
+  Object.assign(building, { id: state.selected, built: 1, spread: false, frame: 0, parts: [] });
+  $("build").hidden = true;
+}
+
+function showBuilding() {
+  const { built, frame, parts } = building, count = (kind) => parts.filter((p) => p.kind === kind).length;
+  const many = (n, one, more) => (n === 1 ? `the ${one}` : `the ${n} ${more}`);
+  const text = { floor: `Press ${many(count("floor"), "butterfly", "butterflies")} into the floor`, wall: `Slide ${many(count("wall"), "wall key", "wall keys")} down from the top` };
+  const steps = ASSEMBLY.filter((s) => parts.some((p) => p.moves.some((m) => m[0] === s)));
+  const said = [...new Set(steps.map((s) => text[s] ?? `Push ${many(count("piece"), "piece", "pieces")} together`))];
+  const now = text[steps[Math.min(steps.length - 1, Math.floor(built * steps.length))]] ?? said[0];
+  const line = built >= 1 ? "Put together" : `${said.indexOf(now) + 1}. ${now}`;
+  if ($("buildStep").textContent !== line) $("buildStep").textContent = line;
+  $("built").value = built;
+  const button = $("build").querySelector("button"), name = frame ? "pause" : "play";
+  if (button.dataset.icon !== name) { button.dataset.icon = name; button.innerHTML = icon(name); button.setAttribute("aria-label", frame ? "Pause" : "Show how it goes together"); }
+}
+
+/** Move to a point in the assembly. The first time, the camera steps back to fit all of it. */
+function buildTo(built) {
+  building.built = Math.min(1, Math.max(0, built));
+  if (!building.spread) { building.spread = true; draw3d(); } else stage3d?.build(building.built);
+  showBuilding();
+}
+
+function playBuilding() {
+  if (building.frame) { cancelAnimationFrame(building.frame); building.frame = 0; return showBuilding(); }
+  const seconds = 2 * new Set(building.parts.flatMap((p) => p.moves.map((m) => m[0]))).size || 2;
+  let last;
+  const tick = (now) => {
+    const next = building.built + Math.min(0.1, (now - (last ?? now)) / 1000) / seconds;
+    last = now;
+    building.frame = next < 1 ? requestAnimationFrame(tick) : 0;
+    buildTo(next);
+  };
+  building.frame = requestAnimationFrame(tick);
+  buildTo(building.built >= 1 ? 0 : building.built);
+}
+$("built").addEventListener("input", (e) => { cancelAnimationFrame(building.frame); building.frame = 0; buildTo(+e.target.value); });
+
 let timer3d;
 function schedule3d() { clearTimeout(timer3d); timer3d = setTimeout(draw3d, 0); }
 
@@ -436,13 +486,22 @@ async function draw3d() {
     if (inMini && !solo) return;
     const list = solo ? [b] : state.project.buckets;
     const parts = await Promise.all(list.map(meshFor));
-    const items = parts.flatMap((ps, i) => ps.map(({ positions, loose }) => ({ id: list[i].id, positions, color: loose ? KEY : list[i].id === state.selected ? HOT : GREY })));
+    const items = parts.flatMap((ps, i) => ps.map(({ positions, kind, moves }, n) => ({
+      id: list[i].id, positions, moves,
+      color: kind !== "piece" ? KEY : list[i].id !== state.selected ? GREY : solo && n % 2 ? PALE : HOT,
+    })));
     if (!solo) { const p = await plate(); if (p.length) items.push({ id: "plate", positions: p, color: DARK }); }
     if (!current()) return;
     const viewer = inMini ? (mini ??= new Viewer($("mini3d")))
       : (stage3d ??= new Viewer($("canvas3d"), { onPick: (id) => { if (id !== "plate") select(id); } }));
-    const { drawer } = state.project;
-    viewer.show(items, solo ? `${b.id}:${b.cells_xy.length}:${b.base_cells.w}:${b.base_cells.d}` : `drawer:${drawer.width_mm}:${drawer.depth_mm}`);
+    const { drawer } = state.project, split = !inMini && solo && isSplit(state.project, b) && parts[0].length > 1;
+    if (split) {
+      building.parts = parts[0];
+      $("build").hidden = false;
+      showBuilding();
+      if (building.waiting) { building.waiting = false; playBuilding(); }
+    }
+    viewer.show(items, (solo ? `${b.id}:${b.cells_xy.length}:${b.base_cells.w}:${b.base_cells.d}` : `drawer:${drawer.width_mm}:${drawer.depth_mm}`) + (split && building.spread ? ":apart" : ""), split ? building : {});
   } catch (error) {
     console.error(error);
     if (!inMini) toast("The 3D view couldn't load. Check your connection and try again.");
@@ -563,7 +622,7 @@ let job = null;
 async function openPrint() {
   const project = structuredClone(state.project), spans = plateSpans(project), pieces = spans.xs.length * spans.ys.length;
   // Joins need the stronger zones that only a Bambu Studio project can carry.
-  const joined = project.buckets.some((b) => isSplit(project, b));
+  const joined = project.buckets.some((b) => isSplit(project, b) && hasJoin(b));
   const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: !joined } };
   const { bed_x_mm: bx, bed_y_mm: by } = project.printer;
   const stops = findProblems(project).filter((p) => p.stop);
@@ -673,6 +732,14 @@ const actions = {
   scoop: () => edit(() => { bin().scoop = bin().scoop > 0 ? 0 : 1; }),
   reach: () => edit((p) => { bin().reach = !isReaching(p, bin()); refit(p, bin()); }),
   split: () => edit(() => { const on = !(bin().split?.enabled && bin().split.strategy === "naive"); bin().split = { ...bin().split, enabled: on, strategy: on ? "naive" : "auto", parts: [] }; }),
+  join: (e) => edit(() => { bin().split = { ...bin().split, join: e.dataset.v }; }),
+  assemble: () => {
+    Object.assign(state, { view: "3d", scope: "bin", tool: "draw" });
+    render();
+    building.waiting = true;
+    schedule3d();
+  },
+  play: playBuilding,
   stl: saveBin,
   bambu: saveBambu,
   settings: () => $("settingsFile").click(),

@@ -1,5 +1,5 @@
 import Module from "../vendor/manifold/manifold.js";
-import { binParts, buildBaseplate, looseParts, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "./geometry.js";
+import { assembly, binParts, buildBaseplate, looseParts, plateObject, projectObjects, stlBytes, trackObjects, trianglePositions } from "./geometry.js";
 
 let engine;
 // A dropped download is forgotten, so the next request tries again.
@@ -11,8 +11,9 @@ const ready = () => engine ??= Module().then((wasm) => {
 const jobs = {
   // Whole bin at its place in the drawer, for the 3D view.
   preview: (wasm, { bucket, project }) => {
-    const { pieces, loose } = binParts(wasm, bucket, project);
-    return [...pieces, ...loose.map((l) => l.solid)].map((s, i) => ({ positions: trianglePositions(s), loose: i >= pieces.length }));
+    const parts = binParts(wasm, bucket, project), { pieces, loose } = parts;
+    const moves = assembly(parts);
+    return [...pieces, ...loose.map((l) => l.solid)].map((s, i) => ({ positions: trianglePositions(s), kind: loose[i - pieces.length]?.kind ?? "piece", moves: moves[i] }));
   },
   // One STL per printable piece, each starting at the origin. Keys come once, with how many to print.
   bin: (wasm, { bucket, project }) => {
