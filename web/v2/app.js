@@ -1,6 +1,6 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "../src/models.js";
 import { BIN_GAP } from "./src/bins.js";
-import { ASSEMBLY, MIN_HEIGHT, hasJoin, joinLimit } from "./src/geometry.js";
+import { APART, ASSEMBLY, MIN_HEIGHT, hasJoin, joinLimit } from "./src/geometry.js";
 import { baseplateStl, binObjects, binStls, plateObject, previewBin, previewPlate } from "./src/engine.js";
 import { FRAME, esc, miniShape, planSvg, roundPath } from "./src/plan.js";
 import {
@@ -471,6 +471,9 @@ function playBuilding() {
 }
 $("built").addEventListener("input", (e) => { cancelAnimationFrame(building.frame); building.frame = 0; buildTo(+e.target.value); });
 
+// Pieces next to each other get different colors.
+const beside = (moves) => Math.floor(moves.reduce((sum, [, x, y]) => sum + x + y, 0) / APART) % 2 !== 0;
+
 let timer3d;
 function schedule3d() { clearTimeout(timer3d); timer3d = setTimeout(draw3d, 0); }
 
@@ -486,9 +489,9 @@ async function draw3d() {
     if (inMini && !solo) return;
     const list = solo ? [b] : state.project.buckets;
     const parts = await Promise.all(list.map(meshFor));
-    const items = parts.flatMap((ps, i) => ps.map(({ positions, kind, moves }, n) => ({
+    const items = parts.flatMap((ps, i) => ps.map(({ positions, kind, moves }) => ({
       id: list[i].id, positions, moves,
-      color: kind !== "piece" ? KEY : list[i].id !== state.selected ? GREY : solo && n % 2 ? PALE : HOT,
+      color: kind !== "piece" ? KEY : list[i].id !== state.selected ? GREY : solo && beside(moves) ? PALE : HOT,
     })));
     if (!solo) { const p = await plate(); if (p.length) items.push({ id: "plate", positions: p, color: DARK }); }
     if (!current()) return;

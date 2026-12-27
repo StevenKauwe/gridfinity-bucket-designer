@@ -638,9 +638,10 @@ export function binParts(wasm, bucket, project, fit = FIT) {
  * that step. The steps run in the order of ASSEMBLY, so pins only ever slide straight in.
  */
 export const ASSEMBLY = ["y", "x", "floor", "wall"];
-export function assembly({ pieces, loose, cuts }, apart = 36) {
+export const APART = 36; // mm between pieces before they go together
+export function assembly({ pieces, loose, cuts }) {
   const top = Math.max(...pieces.map((p) => p.boundingBox().max[2]));
-  const away = (at, middle) => (at.filter((v) => v < middle).length - at.length / 2) * apart;
+  const away = (at, middle) => (at.filter((v) => v < middle).length - at.length / 2) * APART;
   return [
     ...pieces.map((p) => {
       const { min, max } = p.boundingBox();
