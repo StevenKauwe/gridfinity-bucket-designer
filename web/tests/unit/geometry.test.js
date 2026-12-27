@@ -224,6 +224,23 @@ describe("splitting for the print bed", () => {
 });
 
 describe("Bambu Studio projects", () => {
+  it("covers a finished L, including its lip, while leaving the missing corner free", () => {
+    const parts = binParts(wasm, bin(L, { include_lip: true, magnet_holes: true }), project);
+    const [object] = projectObjects(wasm, "L", parts);
+    const shadow = parts.pieces[0].project(), { min } = shadow.bounds();
+    const cover = wasm.CrossSection.union(object.footprint.map(({ x, y, right, top }) =>
+      wasm.CrossSection.square([right - x, top - y]).translate([x + min[0], y + min[1]])));
+    expect(shadow.subtract(cover.offset(0.001)).area()).toBeLessThan(0.001);
+    expect(cover.area()).toBeLessThan(0.8 * object.size[0] * object.size[1]);
+    const small = projectObjects(wasm, "Small", binParts(wasm, bin(rect(0, 0, 2, 2)), project));
+    const plan = planPlates([object, ...small], project.printer);
+    expect(plan).toMatchObject({ baseline: 2, plates: 1 });
+    const [a, b] = plan.items;
+    const shape = shadow.translate(min.map((v, i) => -v - object.size[i] / 2)).rotate(90 * a.turn).translate([a.x, a.y]);
+    const square = wasm.CrossSection.square(small[0].size, true).translate([b.x, b.y]);
+    expect(shape.offset(5.99).intersect(square).isEmpty()).toBe(true);
+  });
+
   it("uses a stock project when no template exists and preserves uploaded settings exactly", () => {
     const text = JSON.stringify({ version: "02.09.02.62", printer_settings_id: "P2S", print_settings_id: "0.20", filament_settings_id: ["PLA"], curr_bed_type: "Textured PEI Plate", printable_area: ["0x0", "256x0", "256x256", "0x256"] });
     const own = readSettings(text);
@@ -314,6 +331,7 @@ it("frees what each job builds", async () => {
   let solids;
   const job = () => {
     solids = binPieces(own, bin(L, { magnet_holes: true, scoop: 1 }), project);
+    projectObjects(own, "L", { pieces: solids, loose: [], regions: [] });
     projectObjects(own, "bin", binParts(own, bin(rect(0, 0, 2, 7)), project));
     return free();
   };

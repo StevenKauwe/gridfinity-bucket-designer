@@ -1,10 +1,11 @@
+import { optimize } from "./packing.js";
+export { layOut } from "./packing.js";
+
 // Bambu Studio only restores its plate grid when opening a project with settings.
 // A build item per *object* also keeps repeated pieces independently editable.
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const n = (v) => +v.toFixed(5);
 const PLATE_GAP = 1.2; // Studio's global XY grid has a fifth of a bed between plates
-const SPACING = 6;
-const MAX_PLATES = 36;
 
 // Stock preset references, not copies of someone's machine config or startup G-code.
 // Only offer printers whose entire rectangular bed is available for packing.
@@ -69,76 +70,18 @@ export function readSettings(text) {
   return { text, version, bed, exclude, height: Number(config.printable_height), names: [printer, process, filament, first(config.curr_bed_type)].filter(Boolean) };
 }
 
-// Subtract a padded footprint from every overlapping free rectangle. Keeping
-// overlapping strips lets a narrow bin use the full space beside a large one.
-function reserve(free, { x, y, right, top }, gap) {
-  const next = [];
-  for (const r of free) {
-    if (r.right <= x - gap || r.top <= y - gap || r.x >= right + gap || r.y >= top + gap) {
-      next.push(r);
-      continue;
-    }
-    if (r.x < x - gap) next.push({ ...r, right: x - gap });
-    if (r.y < y - gap) next.push({ ...r, top: y - gap });
-    if (right + gap < r.right) next.push({ ...r, x: right + gap });
-    if (top + gap < r.top) next.push({ ...r, y: top + gap });
-  }
-  // Remove contained strips, keeping the first of any exact duplicates.
-  const contains = (a, b) => a.x <= b.x && a.y <= b.y && a.right >= b.right && a.top >= b.top;
-  return next.filter((r, i) => !next.some((s, j) => contains(s, r) && (j < i || !contains(r, s))));
-}
-
-/** Pack largest first, turning pieces about Z only. Coordinates are local bed centers. */
-export function layOut(sizes, bedX, bedY, exclude = []) {
-  const order = sizes.map(([w, d], i) => ({ i, w, d })).sort((a, b) => b.w * b.d - a.w * a.d);
-  const plates = [], out = [];
-  const margin = (room) => Math.max(0, Math.min(2, room / 2));
-  const x = margin(bedX - Math.max(...sizes.map(([w]) => w)));
-  const y = margin(bedY - Math.max(...sizes.map(([, d]) => d)));
-  let empty = [{ x, y, right: bedX - x, top: bedY - y }];
-  for (const box of exclude) empty = reserve(empty, box, 1);
-  for (const piece of order) {
-    let best;
-    for (let p = 0; p <= plates.length && !best; p++) {
-      for (const r of plates[p] ?? empty) {
-        for (const rotated of [false, true]) {
-          const w = rotated ? piece.d : piece.w, d = rotated ? piece.w : piece.d;
-          const dx = r.right - r.x - w, dy = r.top - r.y - d;
-          if (dx < -1e-6 || dy < -1e-6) continue;
-          const score = Math.min(dx, dy);
-          if (!best || score < best.score) best = { plate: p, x: r.x, y: r.y, right: r.x + w, top: r.y + d, rotated, score };
-        }
-      }
-    }
-    if (!best) throw new Error(`A ${n(piece.w)} × ${n(piece.d)} mm piece won't fit the usable ${bedX} × ${bedY} mm bed. Check bed dimensions and splits.`);
-    if (best.plate >= MAX_PLATES) throw new Error("This layout needs more than 36 plates. Download bins and baseplates separately or export smaller groups.");
-    plates[best.plate] = reserve(plates[best.plate] ?? empty, best, SPACING);
-    out[piece.i] = best;
-  }
-  // Center the whole group without changing relative positions or crossing a keep-out.
-  const offsets = plates.map((_, p) => {
-    const same = out.filter((s) => s.plate === p);
-    return exclude.length ? [0, 0] : [(bedX - x - Math.max(...same.map((s) => s.right))) / 2,
-      (bedY - y - Math.max(...same.map((s) => s.top))) / 2];
-  });
-  return out.map((s) => ({
-    plate: s.plate, rotated: s.rotated, x: (s.x + s.right) / 2 + offsets[s.plate][0], y: (s.y + s.top) / 2 + offsets[s.plate][1],
-  }));
-}
-
-export function planPlates(objects, printer, profile) {
+export function planPlates(objects, printer, profile, base) {
   profile ??= stockSettings(printer);
   const [width, depth] = profile.bed ?? [printer.bed_x_mm, printer.bed_y_mm];
   const height = Math.min(profile.height || Infinity, printer.bed_z_mm ?? Infinity);
-  const copies = objects.flatMap((o) => Array(o.count ?? 1).fill(o));
-  if (!copies.length) throw new Error("Choose at least one piece.");
+  if (base && height < 5) throw new Error(`Baseplate exceeds the ${height} mm print height.`);
   for (const o of objects) {
     for (let i = 2; i < o.mesh.vertices.length; i += 3) {
       if (o.mesh.vertices[i] > height + 1e-5) throw new Error(`${o.name} exceeds the ${height} mm print height.`);
     }
   }
-  const spots = layOut(copies.map((o) => o.size), width, depth, profile.exclude);
-  const plates = Math.max(...spots.map((s) => s.plate)) + 1;
+  const { spots, copies, plates, baseline, spans, tiles } = optimize(objects, width, depth, profile.exclude,
+    base && { ...base, bedX: printer.bed_x_mm, bedY: printer.bed_y_mm });
   const used = new Set();
   const items = copies.map((o, i) => {
     let name = o.name;
@@ -146,7 +89,7 @@ export function planPlates(objects, printer, profile) {
     used.add(name);
     return { object: o, name, ...spots[i] };
   });
-  return { items, plates, width, depth, profile };
+  return { items, plates, width, depth, profile, baseline, spans, tiles };
 }
 
 function meshXml({ vertices, triangles }) {
@@ -160,14 +103,17 @@ function meshXml({ vertices, triangles }) {
 
 /** Each object owns its mesh and modifiers. Its one instance is always index 0. */
 export function bambuFiles(objects, printer, own) {
-  const { items, plates, width, depth, profile } = planPlates(objects, printer, own);
+  return projectFiles(planPlates(objects, printer, own));
+}
+
+export function projectFiles({ items, plates, width, depth, profile }) {
   const cols = Math.ceil(Math.sqrt(plates));
   const meta = (key, value) => `<metadata key="${key}" value="${esc(value)}"/>`;
   const extra = (values = {}) => Object.entries(values).map(([k, v]) => meta(k, v)).join("");
   let id = 0;
   const resources = [], settings = [], build = [], instances = Array.from({ length: plates }, () => []);
   const meshes = new Map();
-  for (const { object, name, plate, rotated, x, y } of items) {
+  for (const { object, name, plate, turn, x, y } of items) {
     const parts = [{ name, mesh: object.mesh }, ...(object.zones ?? []).map((z) => ({ name: "Join zone", zone: true, ...z }))];
     for (const p of parts) {
       p.id = ++id;
@@ -178,7 +124,7 @@ export function bambuFiles(objects, printer, own) {
     resources.push(`<object id="${id}" name="${esc(name)}" type="model"><components>${parts.map((p) => `<component objectid="${p.id}"/>`).join("")}</components></object>`);
     settings.push(`<object id="${id}">${meta("name", name)}${meta("extruder", 1)}${extra(object.settings)}${parts.map((p) => (
       `<part id="${p.id}" subtype="${p.zone ? "modifier_part" : "normal_part"}">${meta("name", p.name)}${meta("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")}${extra(p.settings)}</part>`)).join("")}</object>`);
-    const basis = rotated ? "0 1 0 -1 0 0 0 0 1" : "1 0 0 0 1 0 0 0 1";
+    const basis = ["1 0 0 0 1 0 0 0 1", "0 1 0 -1 0 0 0 0 1", "-1 0 0 0 -1 0 0 0 1", "0 -1 0 1 0 0 0 0 1"][turn];
     const tx = n(x + (plate % cols) * width * PLATE_GAP), ty = n(y - Math.floor(plate / cols) * depth * PLATE_GAP);
     build.push(`<item objectid="${id}" transform="${basis} ${tx} ${ty} 0" printable="1"/>`);
     instances[plate].push(`<model_instance>${meta("object_id", id)}${meta("instance_id", 0)}${meta("identify_id", id)}</model_instance>`);
