@@ -391,7 +391,6 @@ const BUTTERFLY = { waist: 2.8, tip: 5.8, wing: 7.5, deep: 4.2, room: 0.5, sink:
 // The key leaves `gap` over its face, where the back of the key prints as a bridge. Its long
 // sides are blunt for `edge` at the wall, then ramp in at 45 degrees so nothing catches.
 const RAIL = { wall: 1.25, deep: 1.2, root: 3, flare: 1, slope: 0.02, gap: 0.25, back: 0.8, side: 2.9, edge: 0.4, off: 0.1, cover: 0.3, shortest: 5 };
-const REGION = 13; // reach of the solid zone on both sides of a cut
 
 const polygon = (wasm, pts) => {
   const area = pts.reduce((sum, [x, y], i) => sum + x * pts[(i + 1) % pts.length][1] - y * pts[(i + 1) % pts.length][0], 0);
@@ -453,7 +452,7 @@ const lipStart = (height, lip) => (lip ? height - LIP_H - 1.2 - (LIP_DEPTH - WAL
 
 function join(wasm, bucket, cell, seam, others, fit) {
   const { Manifold } = wasm;
-  const out = { rods: [], sockets: [], pads: [[], []], ribs: [[], []], carve: [], loose: [], regions: [] };
+  const out = { rods: [], sockets: [], pads: [[], []], ribs: [[], []], carve: [], loose: [] };
   const lip = bucket.include_lip !== false;
   const height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
   const top = lipStart(height, lip);
@@ -501,7 +500,6 @@ function join(wasm, bucket, cell, seam, others, fit) {
     // First layers spread on the bed: keep them from holding the cut open.
     const from = row[0] * cell - cell, to = row.at(-1) * cell + 2 * cell;
     out.carve.push(hull([from, to].flatMap((a) => [[a, 0, -1], [a, 0.4, -1], [a, 0.4, 0], [a, 0, 0.4]])));
-    out.regions.push(plan([[row[0] * cell, -REGION], [(row.at(-1) + 1) * cell, -REGION], [(row.at(-1) + 1) * cell, REGION], [row[0] * cell, REGION]], 0, BASE_H));
 
     for (const loop of binOutline(cells, bucket, cell).loops) loop.forEach((c, i) => {
       const next = loop[(i + 1) % loop.length];
@@ -513,7 +511,6 @@ function join(wasm, bucket, cell, seam, others, fit) {
       const inset = (v) => edge + inward * v;
       const T = RAIL.wall;
       const ledge = c.dx === 1 && ramp > FILLET / 4 ? BASE_H + ramp : BASE_H;
-      out.regions.push(plan([[inset(-0.5), -REGION], [inset(5), -REGION], [inset(5), REGION], [inset(-0.5), REGION]], BASE_H - 0.01, height));
 
       const end = railTop(height, lip);
       if (end - BASE_H < RAIL.shortest) return;
@@ -585,18 +582,17 @@ export function joinLimit(bucket, project) {
  * cut into pieces that share one open interior.
  *   pieces   solids to print as they stand
  *   loose    keys, seated, as { solid, kind, rail }; `looseParts` has them ready to print
- *   regions  zones around the joins to print solid
  *   cuts     where the bin is cut, as { x, y } positions
  */
 export function binParts(wasm, bucket, project, fit = FIT) {
   const cell = project.grid.cell_mm;
   const ranges = splitRanges(bucket, project);
-  if (!ranges) return { pieces: buildBin(wasm, bucket, cell), loose: [], regions: [], cuts: { x: [], y: [] } };
+  if (!ranges) return { pieces: buildBin(wasm, bucket, cell), loose: [], cuts: { x: [], y: [] } };
   const { Manifold } = wasm, { x, y } = ranges;
   const cutsX = x.spans.slice(1).map(([, , at]) => at), cutsY = y.spans.slice(1).map(([, , at]) => -at);
   const near = rodReach(cell) + JOIN.endGap + 3.6;
   const solids = buildBin(wasm, bucket, cell, (hx, hy) => (x.joined && cutsX.some((v) => Math.abs(v - hx) < near)) || (y.joined && cutsY.some((v) => Math.abs(v - hy) < near)));
-  const far = 1e4, loose = [], regions = [];
+  const far = 1e4, loose = [];
 
   const add = (solid, more) => {
     const touching = more.filter((p) => p.intersect(solid).volume() > EPS);
@@ -612,7 +608,7 @@ export function binParts(wasm, bucket, project, fit = FIT) {
       const side = Manifold.cube([far, far, far]).translate(
         axis === "x" ? [at, -far / 2, -10] : [-far / 2, at - far, -10]);
       const j = joined ? join(wasm, bucket, cell, { axis, at, dir }, others, fit) : null;
-      if (j) { loose.push(...j.loose); regions.push(...j.regions); }
+      if (j) loose.push(...j.loose);
       const later = [];
       for (const solid of rest) {
         let next = solid.intersect(side), own = solid.subtract(side);
@@ -629,7 +625,7 @@ export function binParts(wasm, bucket, project, fit = FIT) {
   };
   const strips = cutAlong(solids, "x", cutsX, x.joined, y.joined ? cutsY : []);
   const pieces = cutAlong(strips, "y", cutsY, y.joined, x.joined ? cutsX : []);
-  return { pieces: pieces.flatMap((p) => p.decompose()), loose, regions, cuts: { x: cutsX, y: cutsY } };
+  return { pieces: pieces.flatMap((p) => p.decompose()), loose, cuts: { x: cutsX, y: cutsY } };
 }
 
 /**
@@ -651,11 +647,11 @@ export function assembly({ pieces, loose, cuts }) {
   ];
 }
 
-/** The loose keys as they print, one of each kind: [{ name, solid, count }]. */
+/** The loose keys as they print, one of each kind: [{ kind, name, solid, count }]. */
 export function looseParts(wasm, loose) {
   const kinds = new Map();
   for (const { kind, rail } of loose) {
-    if (!kinds.has(kind)) kinds.set(kind, { name: rail ? "wall key" : "butterfly", count: 0, solid: rail ? wallKey(wasm, rail) : floorKey(wasm) });
+    if (!kinds.has(kind)) kinds.set(kind, { kind, name: rail ? "wall key" : "butterfly", count: 0, solid: rail ? wallKey(wasm, rail) : floorKey(wasm) });
     kinds.get(kind).count++;
   }
   return [...kinds.values()];
@@ -670,17 +666,10 @@ const flatMesh = (solid) => {
   return { vertices, triangles: triVerts };
 };
 
-// Loose parts get more wall loops. The zones get solid infill instead: Bambu Studio
-// prints a zone with its own number of loops as a separate body, which would cut
-// every wall and foot in two at the zone's edge. Infill leaves the loops whole.
-export const JOIN_LOOPS = 4;
-const ZONE = { sparse_infill_density: "100%", sparse_infill_pattern: "zig-zag" };
-
 // Project the finished solid (including joins and lip) down Z. Bound every
 // connected component in each horizontal band. These rectangles can cover
 // extra material at curves, but never open up space inside a bin wall.
-function footprint(wasm, solid, [w, d]) {
-  const shadow = solid.project();
+function footprint(wasm, shadow, [w, d]) {
   if (shadow.isEmpty() || shadow.area() >= 0.98 * w * d) return;
   const cuts = [0, d];
   for (const loop of shadow.toPolygons()) {
@@ -712,23 +701,24 @@ function footprint(wasm, solid, [w, d]) {
   if (boxes.length > 1) return boxes;
 }
 
-/** Objects for a Bambu Studio project: every piece with its join zones, and the loose parts. */
-export function projectObjects(wasm, name, { pieces, loose, regions }) {
+/** Share the actual top projection with the preview. Packing alone uses the padded bands. */
+export function projectObjects(wasm, name, { pieces, loose, cuts }, binId) {
   const centred = (solid) => {
     const { min, max } = solid.boundingBox();
     return { move: [-(min[0] + max[0]) / 2, -(min[1] + max[1]) / 2, -min[2]], size: [max[0] - min[0], max[1] - min[1]] };
   };
   const out = pieces.map((piece, i) => {
     const { move, size } = centred(piece);
-    const zones = regions.map((r) => r.intersect(wasm.Manifold.cube([size[0] + 2, size[1] + 2, 1e3], true).translate([-move[0], -move[1], 0])))
-      .filter((r) => !r.isEmpty() && !r.intersect(piece).isEmpty())
-      .map((r) => ({ mesh: flatMesh(r.translate(move)), settings: ZONE }));
-    const centered = piece.translate(move);
-    return { name: pieces.length > 1 ? `${name} part ${i + 1}` : name, size, mesh: flatMesh(centered), zones, footprint: footprint(wasm, centered, size) };
+    const centered = piece.translate(move), shadow = centered.project();
+    return {
+      name: pieces.length > 1 ? `${name} part ${i + 1}` : name, size, mesh: flatMesh(centered),
+      footprint: footprint(wasm, shadow, size), outline: shadow.toPolygons(),
+      binId, kind: "bin", section: pieces.length > 1 ? i + 1 : 0, home: [-move[0], move[1]], cuts,
+    };
   });
-  for (const { name: label, solid, count } of looseParts(wasm, loose)) {
-    const { move, size } = centred(solid);
-    out.push({ name: `${name} ${label}`, size, mesh: flatMesh(solid.translate(move)), count, settings: { wall_loops: JOIN_LOOPS } });
+  for (const { kind, name: label, solid, count } of looseParts(wasm, loose)) {
+    const { move, size } = centred(solid), centered = solid.translate(move);
+    out.push({ name: `${name} ${label}`, size, mesh: flatMesh(centered), count, binId, kind, outline: centered.project().toPolygons() });
   }
   return out;
 }

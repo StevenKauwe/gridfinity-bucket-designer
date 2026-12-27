@@ -100,18 +100,29 @@ function common() {
     const model = test.info().titlePath.includes("phone") ? "A1" : "P2S";
     await printer.selectOption(model);
     const preview = page.locator(".plate-plan");
-    await expect(preview).toContainText("18 separate objects", { timeout: 30_000 });
-    await expect(preview.locator("path")).toHaveCount(18);
+    await expect(preview).toContainText("14 bins · 18 parts · 9 plates", { timeout: 30_000 });
+    await expect(preview.locator(".plate-grid path")).toHaveCount(18);
     await expect(preview).toContainText("Saves 1 plate");
-    const expected = await preview.locator("svg").evaluateAll((beds) => beds.map((bed) =>
+    const expected = await preview.locator(".plate-grid svg").evaluateAll((beds) => beds.map((bed) =>
       Array.from(bed.querySelectorAll("title"), (t) => t.textContent).sort()));
     expect(expected).toHaveLength(9);
     expect(expected.flat().filter((name) => name.startsWith("Baseplate"))).toHaveLength(4);
     expect(await page.locator("#print").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+    const cards = preview.locator(".plate-grid button"), contents = preview.locator("#plate-contents");
+    const nested = expected.findIndex((names) => names.includes("Tape and glue"));
+    if (test.info().titlePath.includes("phone")) await cards.nth(nested).tap();
+    else await cards.nth(nested).press("Enter");
+    await expect(cards.nth(nested)).toHaveAttribute("aria-pressed", "true");
+    await expect(contents).toContainText(`Plate ${nested + 1} · ${expected[nested].length} pieces`);
+    for (const name of expected[nested]) await expect(contents).toContainText(name);
+    await cards.last().click();
     await page.locator('[data-want="bins"]').uncheck();
-    await expect(preview.locator("svg")).toHaveCount(4);
+    await expect(preview.locator(".plate-grid svg")).toHaveCount(4);
+    await expect(preview.locator(".assembly-map")).toHaveCount(0);
+    await expect(cards.last()).toHaveAttribute("aria-pressed", "true");
+    await expect(contents).toContainText("Plate 4");
     await page.locator('[data-want="bins"]').check();
-    await expect(preview.locator("path")).toHaveCount(18);
+    await expect(preview.locator(".plate-grid path")).toHaveCount(18);
     const all = await saved(page, () => page.locator('[data-act="download"]').click());
     expect(all.name).toBe("workshop-drawer.zip");
     const bundle = await JSZip.loadAsync(all.bytes, { checkCRC32: true });
@@ -119,6 +130,35 @@ function common() {
     const drawer = await bundle.file("workshop-drawer.json").async("string");
     expect(JSON.parse(drawer)).toEqual(await project(page));
     await checkProject({ name: "workshop-drawer.3mf", bytes: await bundle.file("workshop-drawer.3mf").async("nodebuffer") }, model, expected);
+  });
+
+  test("links split sections, loose keys and seams by bin, even with duplicate names", async ({ page }) => {
+    const bins = [0, 1].map((i) => ({
+      id: "long-" + i, name: "Parts & tools", base_cells: { x: 0, y: i * 2, w: 7, d: 2 },
+      body_mm: { x: 0.1, y: i * 84 + 0.1, w: 293.8, d: 83.8 }, height_mm: 42,
+      split: { enabled: true, strategy: "naive", parts: [] },
+    }));
+    const drawer = { name: "Tools", drawer: { width_mm: 294, depth_mm: 168, height_mm: 60 }, buckets: bins };
+    await page.locator("#file").setInputFiles({ name: "p.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(drawer)) });
+    await page.locator('[data-act="print"]:visible').click();
+    const preview = page.locator(".plate-plan"), cards = preview.locator(".plate-grid button");
+    await expect(preview).toContainText("4 bin pieces + 8 keys + 2 baseplate tiles");
+    await expect(preview.locator(".assembly-map .seam")).toHaveCount(2);
+    await expect(preview.locator(".assembly-map text")).toHaveText(["1A", "1B", "2A", "2B"]);
+    const colors = await preview.locator(".assembly-map svg > g").evaluateAll((els) => els.map((el) => el.style.getPropertyValue("--part")));
+    expect(new Set(colors).size).toBe(2);
+    for (const color of colors) {
+      const pieces = preview.locator(`.plate-grid g[style="--part:${color}"]`);
+      await expect(pieces).toHaveCount(6);
+      await expect(pieces.locator("path")).toHaveCount(6);
+      await expect(pieces.locator("text")).toHaveCount(2);
+    }
+    const keyPlate = cards.filter({ has: page.locator('[data-kind="floor"]') }).first();
+    await keyPlate.click();
+    await expect(preview.locator("#plate-contents")).toContainText("butterfly key");
+    await expect(preview.locator("#plate-contents")).toContainText("Parts & tools");
+    await expect(preview.locator('[aria-pressed="true"]')).toHaveCount(1);
+    await expect(page.locator("#print [data-want=file]")).toBeChecked();
   });
 
   test("shifts a baseplate seam only when it saves a plate", async ({ page }) => {
@@ -129,7 +169,7 @@ function common() {
     await page.locator('[data-act="print"]:visible').click();
     await page.locator('[data-act="format"][data-v="bambu"]').click();
     const preview = page.locator(".plate-plan");
-    await expect(preview).toContainText("3 separate objects on 2 plates");
+    await expect(preview).toContainText("1 bin · 3 parts · 2 plates");
     await expect(preview).toContainText("Saves 1 plate");
     await page.locator('[data-want="bins"]').uncheck();
     await expect(preview.locator("title")).toHaveText(["Baseplate 4 by 6", "Baseplate 4 by 6 (2)"]);
@@ -181,7 +221,7 @@ function common() {
     await expect(page.locator(".own")).toContainText("Textured PEI Plate");
     const all = await saved(page, () => button.click());
     const settings = await (await JSZip.loadAsync(all.bytes)).file("Metadata/model_settings.config").async("string");
-    expect(settings).toContain("modifier_part");
+    expect(settings).not.toMatch(/modifier_part|wall_loops|sparse_infill|Join zone/);
     expect(settings).toContain("Baseplate");
     expect(await (await JSZip.loadAsync(all.bytes)).file("Metadata/project_settings.config").async("string")).toContain("My PLA");
     // Kept for the next visit, until it is removed.

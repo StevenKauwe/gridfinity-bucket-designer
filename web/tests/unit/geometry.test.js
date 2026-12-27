@@ -190,8 +190,8 @@ describe("splitting for the print bed", () => {
 
   it("a bin without the join gets flat cuts and nothing loose", () => {
     const b = bin(rect(0, 0, 2, 7)), flat = { ...b, split: { ...b.split, join: "none" } };
-    const { pieces, loose, regions } = binParts(wasm, flat, project);
-    expect([pieces.length, loose.length, regions.length]).toEqual([2, 0, 0]);
+    const { pieces, loose } = binParts(wasm, flat, project);
+    expect([pieces.length, loose.length]).toEqual([2, 0]);
     expect(overlap(...pieces)).toBeLessThan(0.01);
     const [cut, other] = pieces.map((p) => p.boundingBox()).sort((p, q) => q.max[1] - p.max[1]);
     expect(cut.min[1]).toBeCloseTo(other.max[1], 3);
@@ -296,15 +296,14 @@ describe("Bambu Studio projects", () => {
     });
   });
 
-  it("marks the join zones solid and gives loose parts four walls", () => {
+  it("leaves walls and infill to the profile on all bin sections and loose keys", () => {
     const b = bin(rect(0, 0, 2, 7), { name: "A <b>" });
     const objects = [...projectObjects(wasm, b.name, binParts(wasm, b, project)), { ...plateObject(wasm, 2, 2, 42), count: 2 }];
-    expect(objects.map((o) => [o.count ?? 1, o.zones?.length ?? 0])).toEqual([[1, 3], [1, 3], [2, 0], [2, 0], [2, 0]]); // floor and both walls
+    expect(objects.map((o) => o.count ?? 1)).toEqual([1, 1, 2, 2, 2]);
     const files = Object.fromEntries(bambuFiles(objects, project.printer).map((f) => [f.name, f.text]));
     const settings = files["Metadata/model_settings.config"], model = files["3D/3dmodel.model"];
-    expect(settings.match(/subtype="modifier_part"/g)).toHaveLength(6);
-    expect(settings.match(/key="sparse_infill_density" value="100%"/g)).toHaveLength(6);
-    expect(settings.match(/key="wall_loops" value="4"/g)).toHaveLength(4);
+    expect(settings).not.toMatch(/modifier_part|Join zone|sparse_infill|wall_loops/);
+    expect(model.match(/<mesh>/g)).toHaveLength(8);
     expect(settings).not.toContain("<b>");
     const ids = [...model.matchAll(/<item objectid="(\d+)"/g)].map((m) => m[1]);
     expect(new Set(ids).size).toBe(8);
@@ -331,7 +330,7 @@ it("frees what each job builds", async () => {
   let solids;
   const job = () => {
     solids = binPieces(own, bin(L, { magnet_holes: true, scoop: 1 }), project);
-    projectObjects(own, "L", { pieces: solids, loose: [], regions: [] });
+    projectObjects(own, "L", { pieces: solids, loose: [] });
     projectObjects(own, "bin", binParts(own, bin(rect(0, 0, 2, 7)), project));
     return free();
   };

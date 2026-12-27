@@ -1,5 +1,6 @@
 import { defaultProject, hydrateBucketCells, parseImportedProject } from "./src/models.js";
 import { planPlates, projectFiles, readSettings, stockPrinters, stockSettings } from "./src/bambu.js";
+import { plateContents, plateGuide, platePreview } from "./src/plate-preview.js";
 import { baseTiles } from "./src/packing.js";
 import { BIN_GAP } from "./src/bins.js";
 import { APART, ASSEMBLY, MIN_HEIGHT, hasJoin, joinLimit } from "./src/geometry.js";
@@ -626,22 +627,6 @@ function plateSvg({ xs, ys }) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Baseplate in ${xs.length * ys.length} pieces">${out}</svg>`;
 }
 
-// Show the same local footprints used for the exported build, including turns.
-function platePreview({ plates, items, width, depth, baseline }) {
-  const cards = Array.from({ length: plates }, (_, p) => {
-    const onBed = items.filter((item) => item.plate === p);
-    const paths = onBed.map(({ name, boxes }) => {
-      const path = boxes.map(({ x, y, right, top }) => `M${x} ${depth - top}H${right}V${depth - y}H${x}Z`).join("");
-      return `<path d="${path}"><title>${esc(name)}</title></path>`;
-    });
-    return `<svg role="img" aria-label="Plate ${p + 1} with ${onBed.length} pieces" viewBox="0 0 ${width} ${depth}">${paths.join("")}</svg>`;
-  });
-  const saved = baseline - plates;
-  const note = saved > 0 ? `Saves ${saved} ${saved === 1 ? "plate" : "plates"} over the standard layout. ` : "";
-  return `<div class="plate-plan"><b>${items.length} separate ${items.length === 1 ? "object" : "objects"} on ${plates} ${plates === 1 ? "plate" : "plates"}</b>
-<div>${cards.join("")}</div><p>${note}Open as a project in Bambu Studio to keep this layout.</p></div>`;
-}
-
 function settingsHtml(printer) {
   const { bed_x_mm: bx, bed_y_mm: by } = printer;
   const own = ownSettings;
@@ -655,9 +640,9 @@ let job = null;
 async function openPrint() {
   const project = structuredClone(state.project), spans = plateSpans(project), pieces = spans.xs.length * spans.ys.length;
   const base = { ...spans, cell: project.grid.cell_mm };
-  // Joins need the stronger zones that only a Bambu Studio project can carry.
+  // Show split assemblies with their keys and plate assignments by default.
   const joined = project.buckets.some((b) => isSplit(project, b) && hasJoin(b));
-  const mine = job = { project, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: true } };
+  const mine = job = { project, active: 0, format: joined ? "bambu" : "stl", made: {}, want: { bins: project.buckets.length > 0, plate: pieces > 0, file: true } };
   const { bed_x_mm: bx, bed_y_mm: by } = project.printer;
   const stops = findProblems(project).filter((p) => p.stop);
   const count = (list) => list.reduce((sum, o) => sum + (o.count ?? 1), 0);
@@ -668,22 +653,31 @@ async function openPrint() {
     const parts = [mine.want.bins && bins, mine.want.plate && plate].filter(Boolean).flat();
     const picked = [...(bambu ? [] : parts), ...(mine.want.file ? mine.file : [])];
     let preview = "", issue = "", split = spans;
+    mine.guide = null;
     if (bambu && parts.length) {
       try {
         const plan = planPlates(mine.want.bins ? bins : [], project.printer, profileFor(project.printer), mine.want.plate && pieces ? base : undefined);
         split = plan.spans ?? spans;
-        preview = platePreview(plan);
+        mine.guide = plateGuide(plan, project);
+        mine.active = Math.min(mine.active, plan.plates - 1);
+        preview = platePreview(mine.guide, mine.active);
         picked.unshift({ name: `${fileName(project.name)}.3mf`, plan });
       } catch (error) { issue = error.message; }
     }
     const ready = bins && plate;
-    fill($("print"), `<div class="pad"><div class="head"><h2 id="printTitle" tabindex="-1" autofocus style="font-size:22px">Print files</h2>${iconBtn("close", "dismiss", "Close")}</div>
-${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}<p class="fine">${bambu ? "One 3MF project with editable pieces and solid join zones." : joined ? "For any slicer. Set 100% infill around the joins yourself." : "For any slicer. One file for each piece."}</p>${bambu ? settingsHtml(project.printer) : ""}${bambu && mine.settingsError ? `<p role="alert" class="alert">${esc(mine.settingsError)}</p>` : ""}</div>
+    const tileSizes = [...new Set(split.ys.flatMap((d) => split.xs.map((w) => `${w} × ${d}`)))].join(", ");
+    const binsNote = mine.guide && mine.want.bins ? mine.guide.binSummary : joined ? "Every piece and key" : "Every piece";
+    fill($("print"), `<div class="print-panel${bambu ? " studio" : ""}">
+<div class="pad print-head"><div class="head"><h2 id="printTitle" tabindex="-1" autofocus style="font-size:22px">Print files</h2>${iconBtn("close", "dismiss", "Close")}</div>
+${seg("File type", "format", [["bambu", "Bambu Studio"], ["stl", "STL files"]], mine.format)}</div>
 ${bambu ? preview : pieces ? `<div class="plates">${plateSvg(spans)}<p>${pieces === 1 ? `The baseplate fits your ${bx} × ${by} mm bed in one piece.` : `The baseplate is bigger than your ${bx} × ${by} mm bed, so it prints in ${pieces} pieces.`}</p></div>` : ""}
-<div class="pad">${stops.map((p) => `<p class="alert">${esc(p.text)}</p>`).join("")}${mine.error ? `<p class="alert">${esc(mine.error)}</p>` : ""}
-<div>${row("bins", "Bins", joined ? "Every piece and key" : "Every piece", bins, !project.buckets.length)}${row("plate", "Baseplate", [...new Set(split.ys.flatMap((d) => split.xs.map((w) => `${w} × ${d}`)))].join(", ") || "The drawer is too small", plate, !pieces)}${row("file", "Project file (.json)", "Reopen your drawer to keep editing", mine.file)}</div>
+<div class="pad print-options">
+${stops.map((p) => `<p class="alert">${esc(p.text)}</p>`).join("")}${mine.error ? `<p class="alert">${esc(mine.error)}</p>` : ""}
+<p class="fine">${bambu ? "Open the 3MF as a project in Bambu Studio to keep the plate layout." : "For any slicer. One STL file for each piece."}</p>
+${bambu ? settingsHtml(project.printer) : ""}${bambu && mine.settingsError ? `<p role="alert" class="alert">${esc(mine.settingsError)}</p>` : ""}
+<div>${row("bins", "Bins", binsNote, bins, !project.buckets.length)}${row("plate", "Baseplate", tileSizes || "The drawer is too small", plate, !pieces)}${row("file", "Project file (.json)", "Reopen your drawer to keep editing", mine.file)}</div>
 ${issue ? `<p role="alert" class="alert">${esc(issue)}</p>` : ""}
-<div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length && !issue ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
+</div><div class="go"><button class="btn hot wide" data-act="download"${ready && picked.length && !issue ? "" : " disabled"}>${!ready ? "Preparing files…" : picked.length === 1 ? `Download ${esc(picked[0].name)}` : `Download ${picked.length} files (.zip)`}</button></div></div>`);
     mine.picked = picked;
   };
   mine.show = show;
@@ -789,6 +783,18 @@ const actions = {
   bambu: saveBambu,
   settings: () => $("settingsFile").click(),
   noSettings: () => { job.settingsError = ""; ownSettings = null; try { localStorage.removeItem(SETTINGS); } catch { /* nothing was kept */ } job.show(); render(); },
+  inspectPlate: (button) => {
+    job.active = Number(button.dataset.v);
+    for (const b of button.parentElement.children) b.setAttribute("aria-pressed", String(b === button));
+    const contents = $("plate-contents");
+    contents.innerHTML = plateContents(job.guide, job.active);
+    // Keep the selection in sight while revealing its list above the sticky download button.
+    const dialog = $("print"), bounds = contents.getBoundingClientRect();
+    const visible = dialog.querySelector(".go").getBoundingClientRect().top - bounds.top;
+    const shift = Math.min(bounds.height + 8, 240) - visible;
+    const room = button.getBoundingClientRect().top - dialog.getBoundingClientRect().top;
+    if (shift > 0 && room > 0) dialog.scrollTop += Math.min(shift, room);
+  },
   format: (e) => { job.format = e.dataset.v; job.show(); job.load(); },
   open: () => $("file").click(),
   save: () => { download(JSON.stringify(state.project, null, 2), `${fileName(state.project.name)}.json`, "application/json"); $("menu").close(); },

@@ -101,7 +101,7 @@ function meshXml({ vertices, triangles }) {
   return out.join("");
 }
 
-/** Each object owns its mesh and modifiers. Its one instance is always index 0. */
+/** Each printable object has one normal part. Wall counts and infill follow the selected profile. */
 export function bambuFiles(objects, printer, own) {
   return projectFiles(planPlates(objects, printer, own));
 }
@@ -109,21 +109,16 @@ export function bambuFiles(objects, printer, own) {
 export function projectFiles({ items, plates, width, depth, profile }) {
   const cols = Math.ceil(Math.sqrt(plates));
   const meta = (key, value) => `<metadata key="${key}" value="${esc(value)}"/>`;
-  const extra = (values = {}) => Object.entries(values).map(([k, v]) => meta(k, v)).join("");
   let id = 0;
   const resources = [], settings = [], build = [], instances = Array.from({ length: plates }, () => []);
   const meshes = new Map();
   for (const { object, name, plate, turn, x, y } of items) {
-    const parts = [{ name, mesh: object.mesh }, ...(object.zones ?? []).map((z) => ({ name: "Join zone", zone: true, ...z }))];
-    for (const p of parts) {
-      p.id = ++id;
-      if (!meshes.has(p.mesh)) meshes.set(p.mesh, meshXml(p.mesh));
-      resources.push(`<object id="${p.id}" type="model">${meshes.get(p.mesh)}</object>`);
-    }
+    const part = ++id;
+    if (!meshes.has(object.mesh)) meshes.set(object.mesh, meshXml(object.mesh));
+    resources.push(`<object id="${part}" type="model">${meshes.get(object.mesh)}</object>`);
     id++;
-    resources.push(`<object id="${id}" name="${esc(name)}" type="model"><components>${parts.map((p) => `<component objectid="${p.id}"/>`).join("")}</components></object>`);
-    settings.push(`<object id="${id}">${meta("name", name)}${meta("extruder", 1)}${extra(object.settings)}${parts.map((p) => (
-      `<part id="${p.id}" subtype="${p.zone ? "modifier_part" : "normal_part"}">${meta("name", p.name)}${meta("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")}${extra(p.settings)}</part>`)).join("")}</object>`);
+    resources.push(`<object id="${id}" name="${esc(name)}" type="model"><components><component objectid="${part}"/></components></object>`);
+    settings.push(`<object id="${id}">${meta("name", name)}${meta("extruder", 1)}<part id="${part}" subtype="normal_part">${meta("name", name)}${meta("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")}</part></object>`);
     const basis = ["1 0 0 0 1 0 0 0 1", "0 1 0 -1 0 0 0 0 1", "-1 0 0 0 -1 0 0 0 1", "0 -1 0 1 0 0 0 0 1"][turn];
     const tx = n(x + (plate % cols) * width * PLATE_GAP), ty = n(y - Math.floor(plate / cols) * depth * PLATE_GAP);
     build.push(`<item objectid="${id}" transform="${basis} ${tx} ${ty} 0" printable="1"/>`);

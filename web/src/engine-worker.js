@@ -25,7 +25,7 @@ const jobs = {
     ];
   },
   // The same parts as objects for a Bambu Studio project.
-  binObjects: (wasm, { bucket, project }) => projectObjects(wasm, bucket.name, binParts(wasm, bucket, project)),
+  binObjects: (wasm, { bucket, project }) => projectObjects(wasm, bucket.name, binParts(wasm, bucket, project), bucket.id),
   plateObjects: (wasm, { w, d, cell }) => [plateObject(wasm, w, d, cell)],
   plate: (wasm, { w, d, cell }) => [trianglePositions(buildBaseplate(wasm, w, d, cell))],
   baseplate: (wasm, { w, d, cell }) => [stlBytes(trianglePositions(buildBaseplate(wasm, w, d, cell), true))],
