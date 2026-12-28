@@ -38,7 +38,10 @@ test("physical 42 mm coupon geometry survives real STL and Bambu browser downloa
   const stl=await JSZip.loadAsync(await save('[data-act="stl"]',"approved-browser-stl.zip"),{checkCRC32:true});
   const archive=await JSZip.loadAsync(await save('[data-act="bambu"]',"approved-browser.3mf"),{checkCRC32:true});
   const reference=JSON.parse(await file("physical-meshes.json")),w=await Module();w.setup();
-  const key=model(w,reference.key.vertices,reference.key.triangles),butterfly=model(w,reference.butterfly.vertices,reference.butterfly.triangles);
+  const key=model(w,reference.key.vertices,reference.key.triangles);
+  const originalFly=model(w,reference.butterfly.vertices,reference.butterfly.triangles);
+  const butterfly=centered(originalFly.rotate([180,0,0]));
+  expect(diff(butterfly,originalFly)).toBeGreaterThan(1);
   const packedKeyName=Object.keys(stl.files).find(s=>s.endsWith("wall-key-print-2.stl"));
   const packedFlyName=Object.keys(stl.files).find(s=>s.endsWith("butterfly-print-1.stl"));
   expect(diff(centered(stlSolid(w,await stl.file(packedKeyName).async("uint8array"))),key)).toBeLessThan(.005);

@@ -68,7 +68,14 @@ describe("physically selected Gridfinity join", () => {
   it("recreates the selected 01 unmarked butterfly and its matching floor recess at nominal zero clearance", () => {
     expect(FIT.floor).toBe(0);
     const fly=looseParts(wasm,parts.loose).find(k=>k.kind==="floor");
-    expect(difference(centered(fly.solid),mesh(ref.butterfly))).toBeLessThan(.002);
+    const originalPrint = mesh(ref.butterfly);
+    const flipped = centered(originalPrint.rotate([180, 0, 0]));
+    const exported = centered(fly.solid);
+    expect(difference(exported, flipped)).toBeLessThan(.002);
+    // Reject the old orientation rather than merely checking the same volume.
+    expect(difference(exported, originalPrint)).toBeGreaterThan(1);
+    expect(exported.boundingBox().min[2]).toBeCloseTo(0, 5);
+    expect(exported.boundingBox().max[2]).toBeCloseTo(4.2, 5);
     const region=box(-11,-8.2,0,11,8.2,7);
     const left=mesh(ref.floorL).translate([-3.75,0,0]),right=mesh(ref.floorR).translate([7.75,0,0]);
     for(let i=0;i<2;i++) expect(difference(local[i].intersect(region),[left,right][i].intersect(region))).toBeLessThan(.002);

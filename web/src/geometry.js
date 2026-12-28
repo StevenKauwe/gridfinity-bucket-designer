@@ -454,7 +454,9 @@ function butterfly(wasm, z0, z1, grow, wing) {
     [-1, 1].map((m) => [m * half(Math.max(0, y), z), d * y, z])))))));
 }
 
-/** Butterfly key as printed: its top on the bed, with a small chamfer there. */
+/** Butterfly key in the original coupon reference frame (installed top at z=0).
+ * Production print orientation is applied in looseParts, not here, so the
+ * assembled key and its proven receiver remain unchanged. */
 export function floorKey(wasm, fit = FIT.floor, marks = 0) {
   const { deep, sink, slope } = BUTTERFLY, seated = -sink * slope - fit, wing = BUTTERFLY.wing + JOIN.endGap;
   const edge = butterfly(wasm, -0.3, 0, seated - 0.3, wing - 0.3), body = butterfly(wasm, -deep, -0.3, seated, wing);
@@ -687,8 +689,12 @@ export function looseParts(wasm, loose) {
     const spec = rail ? [kind, rail.height, rail.lip, rail.lock, rail.fit].join(":") : [kind, fit].join(":");
     if (!kinds.has(spec)) {
       const local = rail ? wallKey(wasm, rail, rail.fit) : floorKey(wasm, fit);
+      // The selected butterfly prints with its installed top facing UP.
+      // This is just a print transform; the installed key is still the same
+      // 01 geometry. C snap keys retain their tested exterior-face-down pose.
+      const printed = !rail || lock ? local.rotate([180, 0, 0]) : local;
       kinds.set(spec, { kind, name: rail ? (lock ? "wall key" : "wall slide key") : "butterfly", count: 0,
-        solid: lock ? local.rotate([180,0,0]) : local, ...(lock ? { rightEndSupports: true } : {}) });
+        solid: printed, ...(lock ? { rightEndSupports: true } : {}) });
     }
     kinds.get(spec).count++;
   }
