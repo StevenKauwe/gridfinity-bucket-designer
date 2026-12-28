@@ -118,7 +118,12 @@ export function projectFiles({ items, plates, width, depth, profile }) {
     resources.push(`<object id="${part}" type="model">${meshes.get(object.mesh)}</object>`);
     id++;
     resources.push(`<object id="${id}" name="${esc(name)}" type="model"><components><component objectid="${part}"/></components></object>`);
-    settings.push(`<object id="${id}">${meta("name", name)}${meta("extruder", 1)}<part id="${part}" subtype="normal_part">${meta("name", name)}${meta("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")}</part></object>`);
+    // 12C's verified support setup is only for the flat-down wall key. Do not
+    // alter any other object settings or the user's selected process profile.
+    const support = object.rightEndSupports ? Object.entries({ enable_support: 1, support_type: "normal(auto)",
+      support_on_build_plate_only: 1, support_threshold_angle: 30, support_top_z_distance: 0.2,
+      elefant_foot_compensation: 0.015 }).map(([key, value]) => meta(key, value)).join("") : "";
+    settings.push(`<object id="${id}">${meta("name", name)}${meta("extruder", 1)}<part id="${part}" subtype="normal_part">${meta("name", name)}${meta("matrix", "1 0 0 0 0 1 0 0 0 0 1 0 0 0 0 1")}</part>${support}</object>`);
     const basis = ["1 0 0 0 1 0 0 0 1", "0 1 0 -1 0 0 0 0 1", "-1 0 0 0 -1 0 0 0 1", "0 -1 0 1 0 0 0 0 1"][turn];
     const tx = n(x + (plate % cols) * width * PLATE_GAP), ty = n(y - Math.floor(plate / cols) * depth * PLATE_GAP);
     build.push(`<item objectid="${id}" transform="${basis} ${tx} ${ty} 0" printable="1"/>`);

@@ -8,8 +8,8 @@ static: everything runs in the browser, with no build step.
   [kennetek/gridfinity-rebuilt-openscad](https://github.com/kennetek/gridfinity-rebuilt-openscad)
   (MIT), and the unit tests compare them with models it rendered (`tests/fixtures/openscad`).
 - A bin bigger than the print bed is cut into pieces that lock together with pins,
-  butterflies and wall keys, or is cut flat with no join. The clearances are `FIT` in
-  `src/geometry.js`, set from test prints.
+  butterflies and wall keys, or is cut flat with no join. The approved join dimensions are in `src/geometry.js` and
+  `src/approved-wall-key.js`, set from the physical fit coupons.
 - Files are saved as a Bambu Studio project or individual STLs.
 - The drawer is kept in the browser and can be saved as a JSON project file.
 
@@ -21,9 +21,11 @@ includes a 3MF and your editable drawer JSON. Uncheck **Project file (.json)** f
 
 Extract the ZIP and **open the 3MF as a project** in Studio. Importing geometry alone
 can discard its plates. Each piece, including each copy of a key or baseplate tile,
-has its own object. The designer adds no strength modifiers or per-object wall
+has its own object. The designer adds no strength modifiers or per-object wall-count
 overrides. The stock 0.20 mm Standard presets use two walls. Imported settings
-keep their own wall and infill choices.
+keep their own wall and infill choices. The 12C single-tooth wall keys get the
+verified automatic normal support settings and extra packing room at the lip
+end, with the broad exterior face down.
 
 Tap a numbered plate to see the pieces, keys and baseplate tiles on it. The
 drawer map and print plates use the same color and number for each bin. Letters
@@ -88,3 +90,30 @@ v2/                             forwards the designer's earlier address
 ```
 
 Pushing to `main` deploys this folder to GitHub Pages; see [DEPLOY.md](DEPLOY.md).
+
+## Join fit references
+
+- **Hex B:** 8.40 mm socket ridge, 8.32 mm male ridge at the two bearing bands,
+  0.04 mm lateral clearance per flank there, and matching 29.74° surfaces.
+  Shorter custom pitches shorten the axial profile with their available reach.
+- **01 floor butterfly:** original 3.0 mm wing flare per side, nominal zero clearance,
+  seated 0.20 mm below the floor. Its standard cavity is also the common Hex B
+  receiver. No identification dots in production exports.
+- **12C single-tooth wall key:** exact test profile, original 0.06 mm-per-side C
+  rail and blind latch pocket. The solid key has a 0.74 mm CAD retaining shelf, an
+  outer print face at 2.80 mm, and the original far-end lip. The snap shoulder
+  requires material flex while seating; the assembly preview is not a flex/force
+  simulation. The key prints exterior-face down, with supports for its far-end
+  lip and no hook supports in the tested P2S 0.20 mm fixture.
+
+The original test geometry is for a lipped 42 mm high, 42 mm pitch bin. Other
+heights use their corresponding rail and the same lower snap dimensions where
+the lower web and floor footprint fit. Short rails, narrow pitches, and walls
+with a large scoop use a matching sliding key rather than forcing the snap into
+an untested envelope. Very low walls continue to omit the wall keys. Other
+printer profiles and nonstandard bin sizes are not physical fit tests.
+
+The regression fixtures in `tests/fixtures/approved-joins` are rounded meshes
+from the actual test 3MFs and their SHA-256 identities. They check the exported
+key, the matching original C wall surfaces, the B pin/receiver bearing regions,
+the original 01 mating floor recess, and both browser STL and Bambu export paths.

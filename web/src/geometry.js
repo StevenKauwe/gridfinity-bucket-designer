@@ -9,6 +9,7 @@
 // https://gridfinity.xyz/specification/.
 
 import { splitAxisOnBaseCells } from "./split.js";
+import { singleToothWallKey, singleToothWallReceiver } from "./approved-wall-key.js";
 
 const ARC = 16; // segments per quarter turn; at most 0.005 mm off a true arc
 const R = 3.75; // outer corner radius
@@ -376,15 +377,21 @@ export function buildBin(wasm, bucket, cell, nearCut) {
  *   wall key   slides down each wall from the top, over a dovetail rail that is half on
  *              either piece, and carries the lip across the cut
  *
- * Nothing leaves the bin's outline, and nothing needs support.
+ * The physically tested 12C wall key has a snap shoulder. Its broad exterior
+ * face prints down, with automatic supports at the far (lip) end only.
  *
  * FIT is the clearance on each side in mm, set from test prints: at the root of a rod,
- * beside the rail at the foot of a wall key, and beside a floor key, which is a little too
- * big on purpose.
+ * beside the rail at the foot of a wall key, and at the floor key
+ * (nominal line contact at its recessed seating depth).
  */
-export const FIT = { rod: 0.06, rail: 0.05, floor: -0.03 };
-const JOIN = { reach: 8, endGap: 0.15, thick: 10, taper: 4, narrow: 0.1, bed: 0.35 };
-const ROD = { waist: 2.6, bulge: 3.9, apart: 12.6 };
+export const FIT = { rod: 0.04, rail: 0.06, floor: 0 };
+const JOIN = { reach: 8, endGap: 0.15, thick: 10, taper: 4, bed: 0.35 };
+// Hex B coupon: wider ridge and matching steep socket. Two bearing bands
+// keep the 0.04 mm per-side fit; the central relief is intentional.
+const ROD = { waist: 2.2, bulge: 4.2, apart: 12.6 };
+const hexRows = (reach, fit) => [
+  [-1, .065], [0, .065], [.65, .04], [1.8, .04], [2.65, .085], [4.75, .085], [5.60, .04], [7.1, .04], [8, .40],
+].map(([s, less]) => [s < 0 ? s : s * reach / 8, less + fit - FIT.rod]);
 const BUTTERFLY = { waist: 2.8, tip: 5.8, wing: 7.5, deep: 4.2, room: 0.5, sink: 0.2, slope: Math.tan(Math.PI / 30) };
 // The rail stands `deep` on a wall that is `wall` thick beside it. Seen from above it grows
 // from `root` to `root + flare` half width at its face, and by `slope` for each mm down.
@@ -402,17 +409,20 @@ const railTop = (height, lip) => (lip ? lipStart(height, lip) : height - 1);
 const railHalf = (height, lip) => RAIL.root + RAIL.flare + RAIL.slope * (railTop(height, lip) - BASE_H) + 0.3 + RAIL.side;
 
 // A wall key from above, as [across the cut, away from the wall].
-const rampOutline = (out, thick) => [[-out, 0], [out, 0], [out, RAIL.edge], [out - thick + RAIL.edge, thick], [thick - RAIL.edge - out, thick], [-out, RAIL.edge]];
+const rampOutline = (out, thick, edge = RAIL.edge) => [[-out, 0], [out, 0], [out, edge], [out - thick + edge, thick], [thick - edge - out, thick], [-out, edge]];
 
 /**
- * Key for a whole wall as printed: the side toward the wall on the bed, across the cut in
+ * Key for a whole wall in installed coordinates: the side toward the wall is z=0, across the cut in
  * x, up the wall in y. It slides down over the rail from above and stands on the floor.
  * Its top carries the lip across the gap that the bin's own lip leaves for it.
  */
-export function wallKey(wasm, { height, lip }, fit = FIT.rail, marks = 0) {
+// The tested latch needs a full lower web and the standard-width pin spacing.
+// Low or nonstandard-width walls retain the matching sliding key instead.
+const snapWallEligible = (height, lip, cell) => railTop(height, lip) - BASE_H >= 11 && cell >= 42;
+function wallKeyPanel(wasm, { height, lip }, fit, marks, snap) {
   const { Manifold } = wasm, { root, flare, slope, gap, back, off, cover } = RAIL;
   const top = railTop(height, lip) - BASE_H, start = height - LIP_H - BASE_H, out = railHalf(height, lip), low = 0.05;
-  const face = RAIL.deep + gap - off, thick = face + back, seat = RAIL.wall + off; // heights over the bed
+  const face = RAIL.deep + gap - off, thick = face + (snap ? 1.45 : back), seat = RAIL.wall + off; // heights over the bed
   // Outlines from the side as [height over the bed, up the wall], a hair inside the bin's lip.
   const lipIn = LIP_DEPTH - 0.1 - seat;
   const rim = lip
@@ -423,11 +433,16 @@ export function wallKey(wasm, { height, lip }, fit = FIT.rail, marks = 0) {
   const groove = Manifold.hull([low - 1, top + cover].flatMap((y) => [[-0.01, 0], [face, 0]].flatMap(([z]) => [-1, 1].map((d) => [d * inner(y, z), y, z]))));
   const lead = Manifold.hull([low - 1, top + cover].flatMap((y) => [[-0.01, 0.2], [0.2, 0]].flatMap(([z, more]) => [-1, 1].map((d) => [d * (inner(y, z) + more), y, z]))));
   const holes = Array.from({ length: marks }, (_, i) => Manifold.cylinder(2, 0.9, 0.9, 24).translate([0, top / 2 + (i - (marks - 1) / 2) * 3.5, face - 0.5]));
-  const ramp = Manifold.extrude(polygon(wasm, rampOutline(out, thick)), height).rotate([90, 0, 0]).translate([0, height, 0]);
+  const ramp = Manifold.extrude(polygon(wasm, rampOutline(out, thick, snap ? 1.60 : RAIL.edge)), height).rotate([90, 0, 0]).translate([0, height, 0]);
   const body = across([[0, low], ...rim, [thick, low]]).intersect(ramp);
   // The lip keeps square ends, to meet the bin's own.
   const lipPart = lip && across([[0, start - 1.2 - lipIn], [0, start + 2.9], [1.8 - seat, start + 2.4], [1.8 - seat, start + 0.65], [lipIn, start - 0.05], [lipIn, start - 1.2]]);
   return (lip ? body.add(lipPart) : body).subtract(Manifold.union([groove, lead, ...holes]));
+}
+export function wallKey(wasm, rail, fit = FIT.rail, marks = 0) {
+  const snap = rail.lock === "single-tooth" || (rail.lock == null && snapWallEligible(rail.height, rail.lip, 42));
+  const panel = wallKeyPanel(wasm, rail, fit, marks, snap);
+  return snap ? singleToothWallKey(wasm, panel) : panel;
 }
 
 // Butterfly with its top at z = 0, wings along y. It narrows downward, so pressing it in
@@ -468,15 +483,15 @@ function join(wasm, bucket, cell, seam, others, fit) {
   // Sections across the slide, [half width, z], joined in the order of s. Each step is convex.
   const rod = (mid, rows) => rows.slice(1).flatMap(([s1, less1], i) => {
     const [s0, less0] = rows[i];
-    return [[0, 0.4], [0.4, BASE_H / 2], [BASE_H / 2, BASE_H]].map(([z0, z1]) => hull([[s0, less0], [s1, less1]].flatMap(([s, less]) => (
-      [z0, z1].flatMap((z) => [-1, 1].map((m) => [mid + m * (rodHalf(z) - less - (z === 0 ? JOIN.bed : 0)), z === 0 ? Math.min(s, reach - JOIN.bed) : s, z]))))));
+    return [[0, .4], [.4, 1.0], [1.0, BASE_H / 2], [BASE_H / 2, BASE_H]].map(([z0, z1]) => hull([[s0, less0], [s1, less1]].flatMap(([s, less]) => (
+      [z0, z1].flatMap((z) => [-1, 1].map((m) => [mid + m * (rodHalf(z) - less - (z === 0 ? JOIN.bed : z === .4 ? .30 : 0)), z === 0 ? Math.min(s, reach - JOIN.bed) : s, z]))))));
   });
   const { waist, bulge, apart } = ROD;
   const rodHalf = (z) => bulge - (bulge - waist) * Math.abs(z / (BASE_H / 2) - 1);
   const socket = (mid) => {
     const s = [-0.01, reach + JOIN.endGap];
     const part = (rows) => hull(rows.flatMap(([half, z]) => s.flatMap((v) => [[mid - half, v, z], [mid + half, v, z]])));
-    return [part([[waist, -1], [waist, 0], [bulge, BASE_H / 2]]), part([[bulge, BASE_H / 2], [waist, BASE_H], [waist, BASE_H + 0.25]])];
+    return [part([[waist, -1], [waist, 0]]), part([[waist, 0], [bulge, BASE_H / 2], [waist, BASE_H]]), part([[waist, BASE_H], [waist, BASE_H + .25]])];
   };
 
   for (const cells of cellGroups(bucket.cells_xy)) {
@@ -488,13 +503,13 @@ function join(wasm, bucket, cell, seam, others, fit) {
       if (others.some((v) => Math.abs(v - mid) < 1)) continue;
       for (const m of cell >= 36 ? [-1, 1] : [0]) {
         const c = mid + m * apart;
-        out.rods.push(Manifold.union(rod(c, [[-1, fit.rod], [reach - 0.8, fit.rod + JOIN.narrow], [reach, fit.rod + JOIN.narrow + 0.25]])));
+        out.rods.push(Manifold.union(rod(c, hexRows(reach, fit.rod))));
         out.sockets.push(...socket(c));
       }
       if (cell >= 36) {
         const turn = (solid) => (alongX ? solid.rotate([0, 0, 90]) : solid).translate([...at(mid, 0), BASE_H]);
         out.carve.push(turn(butterfly(wasm, -BUTTERFLY.deep - BUTTERFLY.room, 0.3, 0, BUTTERFLY.wing + 2 * JOIN.endGap)));
-        out.loose.push({ solid: turn(floorKey(wasm, fit.floor).rotate([180, 0, 0]).translate([0, 0, -BUTTERFLY.sink])), kind: "floor" });
+        out.loose.push({ solid: turn(floorKey(wasm, fit.floor).rotate([180, 0, 0]).translate([0, 0, -BUTTERFLY.sink])), kind: "floor", fit: fit.floor });
       }
     }
     // First layers spread on the bed: keep them from holding the cut open.
@@ -526,9 +541,25 @@ function join(wasm, bucket, cell, seam, others, fit) {
       if (lip) out.carve.push(slot(top - 0.01, height + 1));
       [-1, 1].forEach((d, piece) => out.ribs[piece].push(hull([[BASE_H - 0.1, RAIL.slope * (end - BASE_H)], [end, 0]].flatMap(([z, w]) => (
         [[T - 0.3, 0], [T + RAIL.deep, 0], [T - 0.3, RAIL.root - 0.25 + w], [T, RAIL.root + w], [T + RAIL.deep, RAIL.root + RAIL.flare + w]].map(([v, s]) => [inset(v), d * s, z]))))));
-      const seat = wallKey(wasm, { height, lip }, fit.rail).rotate([90, 0, 0]); // up along z, its back toward -y
-      const turned = alongX ? seat.rotate([0, 0, inward > 0 ? 180 : 0]) : seat.rotate([0, 0, inward > 0 ? 90 : -90]);
-      out.loose.push({ solid: turned.translate([...at(inset(T + RAIL.off), 0), BASE_H]), kind: "wall", rail: { height, lip } });
+      // Large scoops can extend toward the opposing wall. Preserve the old
+      // sliding profile rather than introducing the deeper snap there.
+      const snap = snapWallEligible(height, lip, cell) && ledge === BASE_H && ramp <= cell - 8;
+      const rail = { height, lip, lock: snap ? "single-tooth" : "slide", fit: fit.rail };
+      // Identical transform for the key, blind receiver pocket and pad.
+      const turn = (solid) => {
+        const up = solid.rotate([90,0,0]);
+        const turned = alongX ? up.rotate([0,0,inward > 0 ? 180 : 0]) : up.rotate([0,0,inward > 0 ? 90 : -90]);
+        return turned.translate([...at(inset(T + RAIL.off), 0), BASE_H]);
+      };
+      if (snap) {
+        const { pad, pocket } = singleToothWallReceiver(wasm);
+        const globalPad = turn(pad), far = 1e4;
+        const positive = Manifold.cube([far, far, far]).translate(alongX ? [seam.at, -far / 2, -10] : [-far / 2, seam.at - far, -10]);
+        out.pads[0].push(globalPad.subtract(positive));
+        out.pads[1].push(globalPad.intersect(positive));
+        out.carve.push(turn(pocket));
+      }
+      out.loose.push({ solid: turn(wallKey(wasm, rail, fit.rail)), kind: "wall", rail });
     });
   }
   return out;
@@ -574,7 +605,8 @@ export function joinLimit(bucket, project) {
   if (!ranges || !hasJoin(bucket)) return null;
   if ([ranges.x, ranges.y].some((r) => r.spans.length > 1 && !r.joined)) return "room";
   const lip = bucket.include_lip !== false, height = Math.max(MIN_HEIGHT, Number(bucket.height_mm));
-  return railTop(height, lip) - BASE_H < RAIL.shortest ? "low" : null;
+  if (railTop(height, lip) - BASE_H < RAIL.shortest) return "low";
+  return !snapWallEligible(height, lip, project.grid.cell_mm) || Number(bucket.scoop) > 0 ? "slide" : null;
 }
 
 /**
@@ -650,9 +682,15 @@ export function assembly({ pieces, loose, cuts }) {
 /** The loose keys as they print, one of each kind: [{ kind, name, solid, count }]. */
 export function looseParts(wasm, loose) {
   const kinds = new Map();
-  for (const { kind, rail } of loose) {
-    if (!kinds.has(kind)) kinds.set(kind, { kind, name: rail ? "wall key" : "butterfly", count: 0, solid: rail ? wallKey(wasm, rail) : floorKey(wasm) });
-    kinds.get(kind).count++;
+  for (const { kind, rail, fit } of loose) {
+    const lock = rail?.lock === "single-tooth";
+    const spec = rail ? [kind, rail.height, rail.lip, rail.lock, rail.fit].join(":") : [kind, fit].join(":");
+    if (!kinds.has(spec)) {
+      const local = rail ? wallKey(wasm, rail, rail.fit) : floorKey(wasm, fit);
+      kinds.set(spec, { kind, name: rail ? (lock ? "wall key" : "wall slide key") : "butterfly", count: 0,
+        solid: lock ? local.rotate([180,0,0]) : local, ...(lock ? { rightEndSupports: true } : {}) });
+    }
+    kinds.get(spec).count++;
   }
   return [...kinds.values()];
 }
@@ -716,9 +754,13 @@ export function projectObjects(wasm, name, { pieces, loose, cuts }, binId) {
       binId, kind: "bin", section: pieces.length > 1 ? i + 1 : 0, home: [-move[0], move[1]], cuts,
     };
   });
-  for (const { kind, name: label, solid, count } of looseParts(wasm, loose)) {
+  for (const { kind, name: label, solid, count, rightEndSupports } of looseParts(wasm, loose)) {
     const { move, size } = centred(solid), centered = solid.translate(move);
-    out.push({ name: `${name} ${label}`, size, mesh: flatMesh(centered), count, binId, kind, outline: centered.project().toPolygons() });
+    // Reserve a 5 mm support envelope around a snap key, using its centred
+    // actual mesh; this avoids packing another object in the support skirt.
+    const packingSize = rightEndSupports ? [size[0] + 10, size[1] + 10, size[2]] : size;
+    out.push({ name: `${name} ${label}`, size: packingSize, mesh: flatMesh(centered), count, binId, kind,
+      outline: centered.project().toPolygons(), ...(rightEndSupports ? { rightEndSupports } : {}) });
   }
   return out;
 }
@@ -788,7 +830,7 @@ export function trackObjects(wasm) {
   wrap(wasm.Manifold, ["cube", "cylinder", "extrude", "union", "hull"]);
   wrap(wasm.CrossSection, ["evenOdd", "square"]);
   wrap(wasm.CrossSection.prototype, ["translate", "intersect", "decompose"]);
-  wrap(wasm.Manifold.prototype, ["translate", "rotate", "subtract", "intersect", "decompose", "project"]);
+  wrap(wasm.Manifold.prototype, ["translate", "rotate", "transform", "mirror", "add", "subtract", "intersect", "decompose", "project"]);
   return () => {
     for (const object of live) object.delete();
     const count = live.size;

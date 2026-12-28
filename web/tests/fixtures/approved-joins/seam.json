@@ -1,0 +1,100 @@
+{
+  "version": "0.1.0",
+  "drawer": {
+    "width_mm": 500,
+    "depth_mm": 420,
+    "height_mm": 80
+  },
+  "grid": {
+    "cell_mm": 42,
+    "clearance_mm": 0.25,
+    "origin_x_mm": 0,
+    "origin_y_mm": 0
+  },
+  "printer": {
+    "bed_x_mm": 256,
+    "bed_y_mm": 256,
+    "bed_z_mm": 256
+  },
+  "defaults": {
+    "wall_thickness_mm": 0.95,
+    "floor_thickness_mm": 0.7,
+    "corner_radius_mm": 3.75,
+    "bucket_height_mm": 42
+  },
+  "bin_gap_mm": 0.1,
+  "name": "Single seam test",
+  "buckets": [
+    {
+      "id": "bin-6",
+      "name": "Bin 6",
+      "cells_xy": [
+        [
+          5,
+          9
+        ],
+        [
+          6,
+          9
+        ],
+        [
+          7,
+          9
+        ],
+        [
+          8,
+          9
+        ],
+        [
+          9,
+          9
+        ],
+        [
+          10,
+          9
+        ]
+      ],
+      "base_cells": {
+        "x": 5,
+        "y": 9,
+        "w": 6,
+        "d": 1
+      },
+      "body_mm": {
+        "x": 210.1,
+        "y": 378.1,
+        "w": 289.8,
+        "d": 41.8
+      },
+      "height_mm": 42,
+      "wall_thickness_mm": 0.95,
+      "floor_thickness_mm": 0.7,
+      "corner_radius_mm": 3.75,
+      "label": {
+        "enabled": false,
+        "text": "",
+        "style": "front-scoop"
+      },
+      "dividers": [],
+      "connectors": {
+        "enabled": false,
+        "type": "none"
+      },
+      "split": {
+        "enabled": true,
+        "strategy": "naive",
+        "parts": []
+      },
+      "include_lip": true,
+      "magnet_holes": false,
+      "screw_holes": false,
+      "only_corners_holes": false,
+      "scoop": 0,
+      "style_tab": 5,
+      "parent_body_mm": null,
+      "parent_base_cells": null,
+      "cut_box_mm": null,
+      "reach": true
+    }
+  ]
+}
