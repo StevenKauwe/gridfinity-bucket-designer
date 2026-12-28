@@ -231,7 +231,7 @@ describe("splitting for the print bed", () => {
         });
       }
     }
-  });
+  }, 30_000); // Several dozen Manifold booleans; allow slower hosted runners.
 
   it("says when a join has to be left out", () => {
     expect(joinLimit(bin(rect(0, 0, 5, 7)), project)).toBe(null);
