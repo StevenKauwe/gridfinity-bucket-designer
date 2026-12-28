@@ -161,6 +161,58 @@ function common() {
     await expect(page.locator("#print [data-want=file]")).toBeChecked();
   });
 
+  test("rotates a near-edge bin on an imported rectangular Bambu bed", async ({ page }) => {
+    const drawer = { name: "Pens", drawer: { width_mm: 84, depth_mm: 210, height_mm: 80 },
+      buckets: [{ id: "tray", name: "Pen tray", base_cells: { x: 0, y: 0, w: 2, d: 5 },
+        body_mm: { x: 0.1, y: 0.1, w: 83.8, d: 209.8 }, height_mm: 42 }] };
+    await page.locator("#file").setInputFiles({ name: "pens.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(drawer)) });
+    const openBins = async () => {
+      await page.locator('[data-act="print"]:visible').click();
+      await page.locator('[data-act="format"][data-v="bambu"]').click();
+      await page.locator('[data-want="plate"]').uncheck();
+      await page.locator('[data-want="file"]').uncheck();
+    };
+    await openBins();
+    const button = page.locator('[data-act="download"]');
+    const modelXml = async () => {
+      await expect(button).toBeEnabled();
+      const file = await saved(page, () => button.click());
+      expect(file.name).toBe("pens.3mf");
+      const zip = await JSZip.loadAsync(file.bytes, { checkCRC32: true });
+      return zip.file("3D/3dmodel.model").async("string");
+    };
+    const stock = await modelXml();
+    await openBins();
+    const area = ["0x0", "210x0", "210x85", "0x85"];
+    const profile = { version: "02.09.02.62", printer_settings_id: "Narrow", print_settings_id: "Standard",
+      filament_settings_id: ["PLA"], printable_area: area, printable_height: "100" };
+    const own = new JSZip().file("Metadata/project_settings.config", JSON.stringify(profile));
+    await page.locator("#settingsFile").setInputFiles({ name: "narrow.3mf", mimeType: "model/3mf", buffer: await own.generateAsync({ type: "nodebuffer" }) });
+    await expect(page.locator(".own")).toContainText("210 × 85 mm");
+    await expect(page.locator(".plate-plan")).toContainText("1 bin · 1 part · 1 plate");
+    const turned = await modelXml();
+    // An independent read of the actual export, not packing boxes or preview labels.
+    const resources = (xml) => xml.match(/<resources>.*?<\/resources>/)[0];
+    expect(resources(turned) === resources(stock)).toBe(true);
+    const [, transform] = turned.match(/<item objectid="\d+" transform="([^"]+)"/);
+    const [a, b, , c, d, , , , , tx, ty] = transform.split(" ").map(Number);
+    expect([a, Math.abs(b), Math.abs(c), d]).toEqual([0, 1, 1, 0]);
+    const xy = [...turned.matchAll(/<vertex x="([^"]+)" y="([^"]+)"/g)].map(([, u, v]) => [a*u + c*v + tx, b*u + d*v + ty]);
+    expect(xy.length).toBeGreaterThan(50);
+    for (const [axis, low, high] of [[0, 0.1, 209.9], [1, 0.6, 84.4]]) {
+      const coords = xy.map((p) => p[axis]);
+      expect(Math.min(...coords)).toBeCloseTo(low, 3);
+      expect(Math.max(...coords)).toBeCloseTo(high, 3);
+    }
+    await openBins();
+    profile.printable_area = ["0x0", "209x0", "209x85", "0x85"];
+    const oversize = new JSZip().file("Metadata/project_settings.config", JSON.stringify(profile));
+    await page.locator("#settingsFile").setInputFiles({ name: "too-narrow.3mf", mimeType: "model/3mf", buffer: await oversize.generateAsync({ type: "nodebuffer" }) });
+    await expect(page.locator(".own")).toContainText("209 × 85 mm");
+    await expect(page.locator("#print")).toContainText("won't fit the usable 209 × 85 mm bed");
+    await expect(button).toBeDisabled();
+  });
+
   test("shifts a baseplate seam only when it saves a plate", async ({ page }) => {
     const drawer = { name: "Seam", drawer: { width_mm: 336, depth_mm: 252, height_mm: 80 }, grid: { cell_mm: 42, clearance_mm: 0.25 },
       printer: { bed_x_mm: 256, bed_y_mm: 256, bed_z_mm: 256 }, buckets: [
