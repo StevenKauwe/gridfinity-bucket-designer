@@ -142,9 +142,16 @@ describe("splitting for the print bed", () => {
         expect(floating(p)).toBe(0);
       }
       const parts = [...pieces, ...loose.map((l) => l.solid)];
-      // A floor key is a hair too big, so it presses on the pieces.
-      const tight = (i) => loose[i - pieces.length]?.kind === "floor";
-      for (let i = 0; i < parts.length; i++) for (let j = 0; j < i; j++) expect(overlap(parts[i], parts[j])).toBeLessThan(tight(i) ? 3 : 0.01);
+      // The physically tested snap shoulder intentionally compresses as it seats.
+      // Bound the rigid preview interference to the floor-level catch; every other
+      // surface must clear. This is not a claim about printed material force.
+      for (let i = 0; i < parts.length; i++) for (let j = 0; j < i; j++) {
+        const key = loose[i - pieces.length], hit = parts[i].intersect(parts[j]);
+        if (key?.rail?.lock === "single-tooth" && j < pieces.length && hit.volume() > 0.01) {
+          expect(hit.volume()).toBeLessThan(0.5);
+          expect(hit.boundingBox().max[2]).toBeLessThanOrEqual(7.01);
+        } else expect(hit.volume()).toBeLessThan(0.01);
+      }
       // The outside, and so the baseplate and stacking, stay as they were.
       // Holes right beside a cut are left out, so compare with a bin that has none.
       const plain = buildBin(wasm, { ...b, magnet_holes: false, screw_holes: false }, 42)[0];
@@ -171,12 +178,18 @@ describe("splitting for the print bed", () => {
     for (const w of [1, 3, 5]) expect([count(rect(0, 0, w, 7), "floor"), count(rect(0, 0, w, 7), "wall")]).toEqual([w, 2]);
   });
 
-  it("a wall key slides down from the top, cannot peel off, and carries the lip across the cut", () => {
+  it("a wall key slides down from the top and only its snap tooth contacts during seating", () => {
     for (const [cells, side, include_lip] of [[rect(0, 0, 2, 7), 0, true], [rect(0, 0, 2, 7), 0, false], [rect(0, 0, 7, 2), 1, true]]) {
       const b = bin(cells, { include_lip }), { pieces, loose } = binParts(wasm, b, project), all = union(pieces);
       // The key on the low side of the bin, whose inside is toward +x or +y.
       const [key] = loose.filter((l) => l.kind === "wall").map((l) => l.solid).sort((p, q) => p.boundingBox().min[side] - q.boundingBox().min[side]);
-      for (const up of [40, 30, 20, 10, 5, 2, 1, 0.5, 0]) expect(overlap(all, key.translate([0, 0, up]))).toBeLessThan(0.01);
+      for (const up of [40,30,20,10,5,2,1,0.5,0]) {
+        const hit = all.intersect(key.translate([0,0,up]));
+        if (up <= 1 && hit.volume() > 0.01) {
+          expect(hit.volume()).toBeLessThan(1.5);
+          expect(hit.boundingBox().max[2]).toBeLessThanOrEqual(7.01);
+        } else expect(hit.volume()).toBeLessThan(0.01);
+      }
       expect(overlap(all, key.translate([side ? 0 : 0.5, side ? 0.5 : 0, 0]))).toBeGreaterThan(5);
       if (!include_lip) continue;
       // Over the length of the key, the lip is as full as a whole bin's but for the clearance.
@@ -198,7 +211,7 @@ describe("splitting for the print bed", () => {
     expect(joinLimit(flat, project)).toBe(null);
   });
 
-  it("the 3D assembly brings every part in without passing through another", () => {
+  it("the 3D assembly clears every rigid part, except the local compliant snap", () => {
     for (const [cells, extra] of [[rect(0, 0, 2, 7), {}], [rect(0, 0, 7, 7), {}], [rect(0, 0, 2, 13), {}]]) {
       const parts = binParts(wasm, bin(cells, extra), project), solids = [...parts.pieces, ...parts.loose.map((l) => l.solid)], moves = assembly(parts);
       expect(moves.length).toBe(solids.length);
@@ -208,17 +221,25 @@ describe("splitting for the print bed", () => {
         const pieces = at.slice(0, parts.pieces.length);
         for (let i = 0; i < pieces.length; i++) for (let j = 0; j < i; j++) expect(overlap(pieces[i], pieces[j])).toBeLessThan(0.01);
         const all = union(pieces);
-        parts.loose.forEach(({ kind }, i) => { if (kind === "wall") expect(overlap(all, at[pieces.length + i])).toBeLessThan(0.01); });
+        parts.loose.forEach(({ kind, rail }, i) => {
+          if (kind !== "wall") return;
+          const hit = all.intersect(at[pieces.length + i]);
+          if (rail?.lock === "single-tooth" && hit.volume() > 0.01) {
+            expect(hit.volume()).toBeLessThan(1.5);
+            expect(hit.boundingBox().max[2]).toBeLessThanOrEqual(7.01);
+          } else expect(hit.volume()).toBeLessThan(0.01);
+        });
       }
     }
-  });
+  }, 30_000); // Several dozen Manifold booleans; allow slower hosted runners.
 
   it("says when a join has to be left out", () => {
     expect(joinLimit(bin(rect(0, 0, 5, 7)), project)).toBe(null);
     expect(joinLimit(bin(rect(0, 0, 2, 12)), project)).toBe("room");
     for (const include_lip of [true, false]) for (const height_mm of [14, 21, 42]) {
       const b = bin(rect(0, 0, 2, 7), { height_mm, include_lip });
-      expect(joinLimit(b, project)).toBe(binParts(wasm, b, project).loose.some((l) => l.kind === "wall") ? null : "low");
+      const keys = binParts(wasm, b, project).loose.filter((l) => l.kind === "wall");
+      expect(joinLimit(b, project)).toBe(!keys.length ? "low" : keys.some((l) => l.rail.lock === "slide") ? "slide" : null);
     }
   });
 });

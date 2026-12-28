@@ -151,7 +151,8 @@ const JOIN_NOTE = {
   none: "Flat cuts with nothing to hold them. Glue the pieces, or set them side by side.",
   room: "A piece fills the bed, so there is no room for a join there. That cut stays flat.",
   low: "Pins and butterflies hold the floor. This bin is too low for keys on its walls.",
-  null: "Pins, butterflies and wall keys lock the pieces together. Your print files include them all.",
+  slide: "Pins, butterflies and wall keys lock the pieces together. Short, narrow or scooped walls use a sliding key where the snap does not fit.",
+  null: "Pins, butterflies and wall keys lock the pieces together. The single-tooth wall keys flex during the final snap.",
 };
 const joinHtml = (b) => `<div class="join">${seg("Join between the pieces", "join", [["lock", "Lock together"], ["none", "No join"]], hasJoin(b) ? "lock" : "none")}
 <p class="fine">${JOIN_NOTE[hasJoin(b) ? joinLimit(b, state.project) : "none"]}</p><button class="btn" data-act="assemble">${icon("play")}Show how it goes together</button></div>`;
