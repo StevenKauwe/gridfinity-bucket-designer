@@ -3,10 +3,10 @@ import { beforeAll, describe, expect, it } from "vitest";
 import Module from "../../vendor/manifold/manifold.js";
 import { parseImportedProject } from "../../src/models.js";
 import { keepSizes } from "../../src/layout.js";
-import { binParts, looseParts, projectObjects, trianglePositions, stlBytes, FIT, joinLimit } from "../../src/geometry.js";
+import { binParts, looseParts, projectObjects, trianglePositions, stlBytes, FIT, joinLimit, wallKey } from "../../src/geometry.js";
 import { bambuFiles, planPlates, stockSettings } from "../../src/bambu.js";
 
-let wasm, ref, project, b, parts, local;
+let wasm, ref, ref08, project, b, parts, local;
 const input = new URL("../fixtures/approved-joins/", import.meta.url);
 const read = (name) => JSON.parse(readFileSync(new URL(name, input), "utf8"));
 const difference = (a,b) => a.subtract(b).volume() + b.subtract(a).volume();
@@ -21,6 +21,7 @@ const centered = (s) => {
 beforeAll(async () => {
   wasm = await Module(); wasm.setup();
   ref = read("physical-meshes.json");
+  ref08 = read("loose-wall-key-08.json");
   project = parseImportedProject(JSON.stringify(read("seam.json"))); keepSizes(project);
   b = project.buckets[0]; parts = binParts(wasm,b,project);
   const center=[parts.cuts.x[0],-b.body_mm.y-b.body_mm.d/2,0];
@@ -28,12 +29,30 @@ beforeAll(async () => {
 });
 
 describe("physically selected Gridfinity join", () => {
-  it("uses the exact 12C single-tooth print geometry and original matching C wall sections", () => {
+  it("uses the looser 12C .08 mating groove, unchanged tooth and original matching C walls", () => {
     expect(FIT.rail).toBe(.06);
+    expect(FIT.snapRail).toBe(.08);
     expect(parts.loose.filter(k=>k.rail?.lock==="single-tooth")).toHaveLength(2);
     const key = looseParts(wasm,parts.loose).find(k=>k.rightEndSupports);
     expect(key.count).toBe(2);
-    expect(difference(centered(key.solid),mesh(ref.key))).toBeLessThan(.002);
+    const actual = centered(key.solid), coupon = mesh(ref08);
+    // The measured two-dot print has two shallow identifiers outside x=7.47.
+    // Compare the entire mating region independently of those optional dots.
+    const mating = box(-7.4,-20,-1,7.4,20,4);
+    expect(difference(actual.intersect(mating),coupon.intersect(mating))).toBeLessThan(.002);
+    const rail = {height:42,lip:true,lock:"single-tooth"};
+    const oldLocal = wallKey(wasm,rail,.06), newLocal = wallKey(wasm,rail);
+    const oldPrinted = centered(oldLocal.rotate([180,0,0]));
+    expect(difference(oldPrinted,mesh(ref.key))).toBeLessThan(.002);
+    expect(actual.subtract(oldPrinted).volume()).toBeLessThan(.0001);
+    expect(difference(actual.intersect(mating),oldPrinted.intersect(mating))).toBeGreaterThan(1);
+    expect(difference(actual,centered(newLocal.rotate([180,0,0])))).toBeLessThan(.002);
+    const tooth = box(-20,-2.1,-.05,20,0,3.1);
+    expect(difference(oldLocal.intersect(tooth),newLocal.intersect(tooth))).toBeLessThan(.000001);
+    // Clearance is on the key only. Even the old-fit assembled bins are identical.
+    const tight=binParts(wasm,b,project,{...FIT,snapRail:.06});
+    expect(parts.pieces).toHaveLength(tight.pieces.length);
+    for(let i=0;i<parts.pieces.length;i++)expect(difference(parts.pieces[i],tight.pieces[i])).toBeLessThan(.000001);
     expect(key.solid.boundingBox().max[2]-key.solid.boundingBox().min[2]).toBeCloseTo(2.8,5);
     const L=mesh(ref.wallL).translate([-6.75,(10.8+20.899993896484375)/2,0]),
       R=mesh(ref.wallR).translate([6.75,(10.8+20.899993896484375)/2,0]);
@@ -42,7 +61,7 @@ describe("physically selected Gridfinity join", () => {
     for(let i=0;i<2;i++) expect(difference(local[i].intersect(face),[L,R][i].intersect(face))).toBeLessThan(.002);
     const all=wasm.Manifold.union(parts.pieces);
     for (const {solid,rail} of parts.loose.filter(k=>k.kind==="wall")) {
-      expect(rail.fit).toBe(.06);
+      expect(rail.fit).toBe(.08);
       // Snap preview is a rigid position sketch, not a flex simulation.
       const hit=all.intersect(solid);
       expect(hit.volume()).toBeLessThan(.5);
@@ -84,8 +103,9 @@ describe("physically selected Gridfinity join", () => {
   });
 
   it("packs broad-face-down snap wall keys as independent objects with support room and no other setting overrides", () => {
-    const objects=projectObjects(wasm,b.name,parts,b.id), wall=objects.find(k=>k.rightEndSupports), physical=mesh(ref.key);
-    expect(difference(mesh(wall.mesh),physical)).toBeLessThan(.002);
+    const objects=projectObjects(wasm,b.name,parts,b.id), wall=objects.find(k=>k.rightEndSupports), physical=mesh(ref08);
+    const mating=box(-7.4,-20,-1,7.4,20,4);
+    expect(difference(mesh(wall.mesh).intersect(mating),physical.intersect(mating))).toBeLessThan(.002);
     expect(wall.size[0]).toBeCloseTo(physical.boundingBox().max[0]-physical.boundingBox().min[0]+10,4);
     expect(stlBytes(trianglePositions(looseParts(wasm,parts.loose).find(k=>k.rightEndSupports).solid,true)).length).toBeGreaterThan(84);
     const profile=stockSettings(project.printer), plan=planPlates(objects,project.printer,profile);
@@ -103,6 +123,7 @@ describe("physically selected Gridfinity join", () => {
     const pp=binParts(wasm,{ ...b,height_mm:126,scoop:0 },project),whole=wasm.Manifold.union(pp.pieces);
     for(const k of pp.loose.filter(l=>l.kind==="wall")){
       expect(k.rail.lock).toBe("single-tooth");
+      expect(k.rail.fit).toBe(.08);
       const hit=whole.intersect(k.solid);
       expect(hit.volume()).toBeLessThan(1);
       if(hit.volume()>.01)expect(hit.boundingBox().max[2]).toBeLessThanOrEqual(7.01);
@@ -113,7 +134,7 @@ describe("physically selected Gridfinity join", () => {
     const short={...b,height_mm:21};
     expect(joinLimit(short,project)).toBe("slide");
     const pp=binParts(wasm,short,project);
-    expect(pp.loose.filter(k=>k.kind==="wall").every(k=>k.rail.lock==="slide")).toBe(true);
+    expect(pp.loose.filter(k=>k.kind==="wall").every(k=>k.rail.lock==="slide"&&k.rail.fit===.06)).toBe(true);
     expect(wasm.Manifold.union(pp.pieces).intersect(pp.loose.find(k=>k.kind==="wall").solid).volume()).toBeLessThan(.01);
   });
 });

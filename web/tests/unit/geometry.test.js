@@ -39,7 +39,14 @@ describe("matches the OpenSCAD library", () => {
     const reference = readStl(gunzipSync(readFileSync(`${at.pathname}.stl.gz`)));
     const b = JSON.parse(readFileSync(`${at.pathname}.json`));
     const ours = buildBin(wasm, b, 42)[0].translate([-b.body_mm.x, b.body_mm.y + b.body_mm.d, 0]);
-    const missing = reference.subtract(ours).volume(), extra = ours.subtract(reference).volume();
+    // The legacy extended OpenSCAD fixture has flat, vertically cropped feet.
+    // Its upper shell is still the oracle; the corrected lower taper has its
+    // own independent section and stacking tests in extended-stacking.test.js.
+    const upper = name === "over" ? wasm.Manifold.cube([2000,2000,100], true).translate([0,0,54.77]) : null;
+    const aMatch = upper ? reference.intersect(upper) : reference;
+    const bMatch = upper ? ours.intersect(upper) : ours;
+    const missing = aMatch.subtract(bMatch).volume(), extra = bMatch.subtract(aMatch).volume();
+    // Keep the original absolute error allowance (0.7% of the full fixture).
     expect((missing + extra) / reference.volume()).toBeLessThan(0.007);
     const a = reference.boundingBox(), c = ours.boundingBox();
     for (const side of ["min", "max"]) for (const i of [0, 1, 2]) expect(Math.abs(a[side][i] - c[side][i])).toBeLessThan(0.03);

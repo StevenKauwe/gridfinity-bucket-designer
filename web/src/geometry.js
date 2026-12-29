@@ -273,7 +273,7 @@ function footProfile(top) {
 
 const CORNERS = [[1, 1, 0], [-1, 1, 90], [-1, -1, 180], [1, -1, 270]];
 
-function feet(wasm, cells, outline, bucket, cell, nearCut) {
+function feet(wasm, cells, outline, bucket, cell, ledge, nearCut) {
   const magnet = !!bucket.magnet_holes;
   const screw = !!bucket.screw_holes;
   const half = cell / 2 - GAP;
@@ -313,8 +313,21 @@ function feet(wasm, cells, outline, bucket, cell, nearCut) {
   });
   const fits = over.size === cells.length && outline.fits;
   if (fits) return all;
-  const body = loft(wasm, outline.loops, [[-1, 0.01], [FOOT_H + 1, 0.01]]);
-  return [wasm.Manifold.union(all).intersect(body)];
+  // A vertical crop leaves a square edge which cannot enter another bin's lip.
+  // Crop every exposed outline at the same heights/insets as a complete foot,
+  // meeting the shell's existing lower ledge at FOOT_H.
+  const setback = Math.max(0.01, ledge);
+  const body = loft(wasm, outline.loops, footProfile(FOOT_H + 1).map(([z, d]) => [z, d + setback]));
+  const clipped = wasm.Manifold.union(all).intersect(body);
+  // A very narrow leftover strip may have no footprint once both slopes are
+  // applied. Keep the full upper shell, not a foot that starts in mid-air.
+  return clipped.decompose().filter((foot) => {
+    if (foot.boundingBox().min[2] > EPS) return false;
+    const contact = foot.slice(EPS);
+    const seated = contact.area() > EPS;
+    contact.delete();
+    return seated;
+  });
 }
 
 const scoopRadius = (amount, height, lip) => Math.min(1, amount) * (height - BASE_H - (lip ? LIP_H + LIP_SUPPORT : 0)) / 2;
@@ -355,7 +368,7 @@ function buildGroup(wasm, cells, bucket, cell, nearCut) {
   const ledge = outline.inner < GAP ? GAP - outline.inner : 0;
   const shell = loft(wasm, outline.loops, shellProfile(height, lip, ledge));
   const extras = Number(bucket.scoop) > 0 ? scoops(wasm, outline, Number(bucket.scoop), height, lip) : [];
-  return wasm.Manifold.union([shell, ...feet(wasm, cells, outline, bucket, cell, nearCut), ...extras]);
+  return wasm.Manifold.union([shell, ...feet(wasm, cells, outline, bucket, cell, ledge, nearCut), ...extras]);
 }
 
 /** Solids for one bin, in drawer millimetres with y pointing to the back of the drawer. */
@@ -384,7 +397,9 @@ export function buildBin(wasm, bucket, cell, nearCut) {
  * beside the rail at the foot of a wall key, and at the floor key
  * (nominal line contact at its recessed seating depth).
  */
-export const FIT = { rod: 0.04, rail: 0.06, floor: 0 };
+// Keep the short slide fallback at its existing fit. The 12C snap alone uses
+// the looser two-dot coupon clearance.
+export const FIT = { rod: 0.04, rail: 0.06, snapRail: 0.08, floor: 0 };
 const JOIN = { reach: 8, endGap: 0.15, thick: 10, taper: 4, bed: 0.35 };
 // Hex B coupon: wider ridge and matching steep socket. Two bearing bands
 // keep the 0.04 mm per-side fit; the central relief is intentional.
@@ -439,9 +454,9 @@ function wallKeyPanel(wasm, { height, lip }, fit, marks, snap) {
   const lipPart = lip && across([[0, start - 1.2 - lipIn], [0, start + 2.9], [1.8 - seat, start + 2.4], [1.8 - seat, start + 0.65], [lipIn, start - 0.05], [lipIn, start - 1.2]]);
   return (lip ? body.add(lipPart) : body).subtract(Manifold.union([groove, lead, ...holes]));
 }
-export function wallKey(wasm, rail, fit = FIT.rail, marks = 0) {
+export function wallKey(wasm, rail, fit, marks = 0) {
   const snap = rail.lock === "single-tooth" || (rail.lock == null && snapWallEligible(rail.height, rail.lip, 42));
-  const panel = wallKeyPanel(wasm, rail, fit, marks, snap);
+  const panel = wallKeyPanel(wasm, rail, fit ?? rail.fit ?? (snap ? FIT.snapRail : FIT.rail), marks, snap);
   return snap ? singleToothWallKey(wasm, panel) : panel;
 }
 
@@ -546,7 +561,7 @@ function join(wasm, bucket, cell, seam, others, fit) {
       // Large scoops can extend toward the opposing wall. Preserve the old
       // sliding profile rather than introducing the deeper snap there.
       const snap = snapWallEligible(height, lip, cell) && ledge === BASE_H && ramp <= cell - 8;
-      const rail = { height, lip, lock: snap ? "single-tooth" : "slide", fit: fit.rail };
+      const rail = { height, lip, lock: snap ? "single-tooth" : "slide", fit: snap ? (fit.snapRail ?? fit.rail) : fit.rail };
       // Identical transform for the key, blind receiver pocket and pad.
       const turn = (solid) => {
         const up = solid.rotate([90,0,0]);
@@ -561,7 +576,7 @@ function join(wasm, bucket, cell, seam, others, fit) {
         out.pads[1].push(globalPad.intersect(positive));
         out.carve.push(turn(pocket));
       }
-      out.loose.push({ solid: turn(wallKey(wasm, rail, fit.rail)), kind: "wall", rail });
+      out.loose.push({ solid: turn(wallKey(wasm, rail, rail.fit)), kind: "wall", rail });
     });
   }
   return out;
