@@ -273,7 +273,7 @@ function footProfile(top) {
 
 const CORNERS = [[1, 1, 0], [-1, 1, 90], [-1, -1, 180], [1, -1, 270]];
 
-function feet(wasm, cells, outline, bucket, cell, nearCut) {
+function feet(wasm, cells, outline, bucket, cell, ledge, nearCut) {
   const magnet = !!bucket.magnet_holes;
   const screw = !!bucket.screw_holes;
   const half = cell / 2 - GAP;
@@ -313,8 +313,21 @@ function feet(wasm, cells, outline, bucket, cell, nearCut) {
   });
   const fits = over.size === cells.length && outline.fits;
   if (fits) return all;
-  const body = loft(wasm, outline.loops, [[-1, 0.01], [FOOT_H + 1, 0.01]]);
-  return [wasm.Manifold.union(all).intersect(body)];
+  // A vertical crop leaves a square edge which cannot enter another bin's lip.
+  // Crop every exposed outline at the same heights/insets as a complete foot,
+  // meeting the shell's existing lower ledge at FOOT_H.
+  const setback = Math.max(0.01, ledge);
+  const body = loft(wasm, outline.loops, footProfile(FOOT_H + 1).map(([z, d]) => [z, d + setback]));
+  const clipped = wasm.Manifold.union(all).intersect(body);
+  // A very narrow leftover strip may have no footprint once both slopes are
+  // applied. Keep the full upper shell, not a foot that starts in mid-air.
+  return clipped.decompose().filter((foot) => {
+    if (foot.boundingBox().min[2] > EPS) return false;
+    const contact = foot.slice(EPS);
+    const seated = contact.area() > EPS;
+    contact.delete();
+    return seated;
+  });
 }
 
 const scoopRadius = (amount, height, lip) => Math.min(1, amount) * (height - BASE_H - (lip ? LIP_H + LIP_SUPPORT : 0)) / 2;
@@ -355,7 +368,7 @@ function buildGroup(wasm, cells, bucket, cell, nearCut) {
   const ledge = outline.inner < GAP ? GAP - outline.inner : 0;
   const shell = loft(wasm, outline.loops, shellProfile(height, lip, ledge));
   const extras = Number(bucket.scoop) > 0 ? scoops(wasm, outline, Number(bucket.scoop), height, lip) : [];
-  return wasm.Manifold.union([shell, ...feet(wasm, cells, outline, bucket, cell, nearCut), ...extras]);
+  return wasm.Manifold.union([shell, ...feet(wasm, cells, outline, bucket, cell, ledge, nearCut), ...extras]);
 }
 
 /** Solids for one bin, in drawer millimetres with y pointing to the back of the drawer. */
