@@ -397,7 +397,9 @@ export function buildBin(wasm, bucket, cell, nearCut) {
  * beside the rail at the foot of a wall key, and at the floor key
  * (nominal line contact at its recessed seating depth).
  */
-export const FIT = { rod: 0.04, rail: 0.06, floor: 0 };
+// Keep the short slide fallback at its existing fit. The 12C snap alone uses
+// the looser two-dot coupon clearance.
+export const FIT = { rod: 0.04, rail: 0.06, snapRail: 0.08, floor: 0 };
 const JOIN = { reach: 8, endGap: 0.15, thick: 10, taper: 4, bed: 0.35 };
 // Hex B coupon: wider ridge and matching steep socket. Two bearing bands
 // keep the 0.04 mm per-side fit; the central relief is intentional.
@@ -452,9 +454,9 @@ function wallKeyPanel(wasm, { height, lip }, fit, marks, snap) {
   const lipPart = lip && across([[0, start - 1.2 - lipIn], [0, start + 2.9], [1.8 - seat, start + 2.4], [1.8 - seat, start + 0.65], [lipIn, start - 0.05], [lipIn, start - 1.2]]);
   return (lip ? body.add(lipPart) : body).subtract(Manifold.union([groove, lead, ...holes]));
 }
-export function wallKey(wasm, rail, fit = FIT.rail, marks = 0) {
+export function wallKey(wasm, rail, fit, marks = 0) {
   const snap = rail.lock === "single-tooth" || (rail.lock == null && snapWallEligible(rail.height, rail.lip, 42));
-  const panel = wallKeyPanel(wasm, rail, fit, marks, snap);
+  const panel = wallKeyPanel(wasm, rail, fit ?? rail.fit ?? (snap ? FIT.snapRail : FIT.rail), marks, snap);
   return snap ? singleToothWallKey(wasm, panel) : panel;
 }
 
@@ -559,7 +561,7 @@ function join(wasm, bucket, cell, seam, others, fit) {
       // Large scoops can extend toward the opposing wall. Preserve the old
       // sliding profile rather than introducing the deeper snap there.
       const snap = snapWallEligible(height, lip, cell) && ledge === BASE_H && ramp <= cell - 8;
-      const rail = { height, lip, lock: snap ? "single-tooth" : "slide", fit: fit.rail };
+      const rail = { height, lip, lock: snap ? "single-tooth" : "slide", fit: snap ? (fit.snapRail ?? fit.rail) : fit.rail };
       // Identical transform for the key, blind receiver pocket and pad.
       const turn = (solid) => {
         const up = solid.rotate([90,0,0]);
@@ -574,7 +576,7 @@ function join(wasm, bucket, cell, seam, others, fit) {
         out.pads[1].push(globalPad.intersect(positive));
         out.carve.push(turn(pocket));
       }
-      out.loose.push({ solid: turn(wallKey(wasm, rail, fit.rail)), kind: "wall", rail });
+      out.loose.push({ solid: turn(wallKey(wasm, rail, rail.fit)), kind: "wall", rail });
     });
   }
   return out;
