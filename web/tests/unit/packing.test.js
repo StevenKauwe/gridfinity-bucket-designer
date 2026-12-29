@@ -31,6 +31,32 @@ it("improves rectangular packing too, independently of nesting or splitting", ()
   expect(optimize(pieces, 256, 256)).toMatchObject({ baseline: 3, plates: 2 });
 });
 
+it("uses the fitted orientation to reserve edge clearance on a narrow bed", () => {
+  // This bin fits only turned; swapping either pair of axes must not change feasibility.
+  for (const [size, width, depth] of [
+    [[83.8, 209.8], 210, 85], [[209.8, 83.8], 85, 210], [[84, 210], 210, 84],
+  ]) {
+    const placed = optimize([{ size }], width, depth);
+    expect(placed.plates).toBe(1);
+    expect(placed.spots[0].turn % 2).toBe(1);
+    const [r] = placed.spots[0].boxes;
+    expect(r.x).toBeCloseTo((width - size[1]) / 2, 8);
+    expect(r.y).toBeCloseTo((depth - size[0]) / 2, 8);
+    expect(r.right).toBeCloseTo(width - r.x, 8);
+    expect(r.top).toBeCloseTo(depth - r.y, 8);
+  }
+  const corner = { x: 0, y: 0, right: 8, top: 8 };
+  const pair = optimize([{ size: [83.8, 209.8], count: 2 }], 210, 195, [corner]);
+  expect(pair.plates).toBe(1);
+  const boxes = pair.spots.map((spot) => spot.boxes[0]);
+  expect(distance(...boxes)).toBeGreaterThanOrEqual(6 - 1e-6);
+  for (const box of boxes) expect(distance(box, corner)).toBeGreaterThanOrEqual(1 - 1e-6);
+
+  const bin = [{ size: [83.8, 209.8] }];
+  expect(() => optimize(bin, 209, 85)).toThrow(/won't fit/);
+  expect(() => optimize(bin, 210, 85, [{ x: 80, y: 30, right: 90, top: 40 }])).toThrow(/won't fit/);
+});
+
 it("keeps every tile and seam count, even with mixed shapes and turns", () => {
   let seed = 1227;
   const dimension = () => 1 + (seed = seed * 16807 % 2147483647) % 5;

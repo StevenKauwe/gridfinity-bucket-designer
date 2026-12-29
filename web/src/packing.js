@@ -94,14 +94,24 @@ function pack(order, empty, width, depth, center, start, limit) {
 
 function packObjects(copies, width, depth, exclude = [], limit = MAX_PLATES) {
   const margin = (room) => Math.max(0, Math.min(2, room / 2));
-  const x = margin(width - Math.max(...copies.map((o) => o.size[0])));
-  const y = margin(depth - Math.max(...copies.map((o) => o.size[1])));
-  let empty = [{ x, y, right: width - x, top: depth - y }];
-  for (const box of exclude) empty = reserve(empty, box, 1);
+  let x = margin(width - Math.max(...copies.map((o) => o.size[0])));
+  let y = margin(depth - Math.max(...copies.map((o) => o.size[1])));
+  const usable = (mx, my) => exclude.reduce((space, box) => reserve(space, box, 1),
+    [{ x: mx, y: my, right: width - mx, top: depth - my }]);
+  let empty = usable(x, y);
   const pieces = [];
   for (const [index, o] of copies.entries()) {
     const [w, d] = o.size, turns = rotations(o);
-    if (!place(empty, turns, 0)) return { unfit: [w, d] };
+    if (!place(empty, turns, 0)) {
+      // A long, narrow part can need the near-edge allowance on the other axis.
+      // Keep the normal layout if it fits. Never shrink a keep-out or part spacing.
+      const mx = Math.min(x, margin(width - d)), my = Math.min(y, margin(depth - w));
+      if ((mx === x && my === y) || d > width + EPS || w > depth + EPS) return { unfit: [w, d] };
+      empty = usable(mx, my);
+      if (!place(empty, turns, 0)) return { unfit: [w, d] };
+      x = mx;
+      y = my;
+    }
     pieces.push({ index, turns, area: w * d, long: Math.max(w, d), short: Math.min(w, d), perimeter: w + d });
   }
   // The original area-first rectangular layout remains a candidate. Only
