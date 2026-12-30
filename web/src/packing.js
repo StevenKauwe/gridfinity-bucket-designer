@@ -106,11 +106,16 @@ function packObjects(copies, width, depth, exclude = [], limit = MAX_PLATES) {
       // A long, narrow part can need the near-edge allowance on the other axis.
       // Keep the normal layout if it fits. Never shrink a keep-out or part spacing.
       const mx = Math.min(x, margin(width - d)), my = Math.min(y, margin(depth - w));
-      if ((mx === x && my === y) || d > width + EPS || w > depth + EPS) return { unfit: [w, d] };
-      empty = usable(mx, my);
-      if (!place(empty, turns, 0)) return { unfit: [w, d] };
-      x = mx;
-      y = my;
+      const retries = [];
+      if (d <= width + EPS && w <= depth + EPS) retries.push([mx, my]);
+      // An exclusion may leave enough room for the original orientation
+      // only if the optional outer margin is reduced. Preserve the existing
+      // rotated retry first, and ignore the outer margin only on refusal.
+      if (exclude.length) retries.push([0, y], [x, 0], [0, 0]);
+      const retry = retries.find(([a, b]) => (a !== x || b !== y) && place(usable(a, b), turns, 0));
+      if (!retry) return { unfit: [w, d] };
+      [x, y] = retry;
+      empty = usable(x, y);
     }
     pieces.push({ index, turns, area: w * d, long: Math.max(w, d), short: Math.min(w, d), perimeter: w + d });
   }
