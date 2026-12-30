@@ -70,8 +70,10 @@ test("physical 42 mm mating groove survives real preview, STL and Bambu download
   const stl=await JSZip.loadAsync(await save('[data-act="stl"]',"approved-browser-stl.zip"),{checkCRC32:true});
   const archive=await JSZip.loadAsync(await save('[data-act="bambu"]',"approved-browser.3mf"),{checkCRC32:true});
   const reference=JSON.parse(await file("physical-meshes.json")),w=await Module();w.setup();
-  const looseReference=JSON.parse(await file("loose-wall-key-08.json"));
+  const looseReference=JSON.parse(await file("loose-wall-key-12.json"));
+  const priorReference=JSON.parse(await file("loose-wall-key-08.json"));
   const coupon=model(w,looseReference.vertices,looseReference.triangles);
+  const prior=model(w,priorReference.vertices,priorReference.triangles);
   const original=model(w,reference.key.vertices,reference.key.triangles);
   const mating=w.Manifold.cube([14.8,40,5]).translate([-7.4,-20,-1]);
   const originalFly=model(w,reference.butterfly.vertices,reference.butterfly.triangles);
@@ -82,6 +84,7 @@ test("physical 42 mm mating groove survives real preview, STL and Bambu download
   const key=centered(stlSolid(w,await stl.file(packedKeyName).async("uint8array")));
   expect(diff(key.intersect(mating),coupon.intersect(mating))).toBeLessThan(.005);
   expect(diff(key.intersect(mating),original.intersect(mating))).toBeGreaterThan(1);
+  expect(diff(key.intersect(mating),prior.intersect(mating))).toBeGreaterThan(2);
   const preview=await previewWalls(page);
   expect(preview).toHaveLength(2);
   for(const positions of preview)comparePreview(w,positions,key,true);

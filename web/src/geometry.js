@@ -398,8 +398,8 @@ export function buildBin(wasm, bucket, cell, nearCut) {
  * (nominal line contact at its recessed seating depth).
  */
 // Keep the short slide fallback at its existing fit. The 12C snap alone uses
-// the looser two-dot coupon clearance.
-export const FIT = { rod: 0.04, rail: 0.06, snapRail: 0.08, floor: 0 };
+// the selected four-dot coupon clearance.
+export const FIT = { rod: 0.04, rail: 0.06, snapRail: 0.12, floor: 0 };
 const JOIN = { reach: 8, endGap: 0.15, thick: 10, taper: 4, bed: 0.35 };
 // Hex B coupon: wider ridge and matching steep socket. Two bearing bands
 // keep the 0.04 mm per-side fit; the central relief is intentional.
