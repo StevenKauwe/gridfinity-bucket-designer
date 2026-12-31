@@ -99,13 +99,15 @@ the common Hex B floor receiver. Those are the selected mating geometries.
 This is owner-reported fit of those PLA test pieces, not measured force or wear
 data. The butterfly's production print orientation was subsequently flipped at
 the owner's request; the same mating geometry is retained, but the flipped
-print itself still needs a physical fit check.
+print itself still needs a physical fit check. On 2026-12-30 the owner selected
+the four-dot 12C side-key fit for production; the dot markers identify test
+coupons only, not the exported keys.
 
 | Join | Selected geometry and dimensions |
 | --- | --- |
 | Hex B male and receiver | 8.40 mm socket ridge, 8.32 mm male ridge at the two bearing bands, 4.40 mm socket waist, 29.74° matching flank angle, 0.04 mm per-side bearing clearance at axial 0.65–1.80 and 5.60–7.10 mm; middle clearance 0.085 mm; nominal reach 8.00 mm and end gap 0.15 mm. |
 | 01 floor butterfly in common Hex B receiver | Original 2.80 mm waist half-width, 5.80 mm tip half-width (3.00 mm flare per flank), original 7.50 mm wing with 0.15 mm key end allowance; 4.20 mm key depth, 0.20 mm below the floor at seating, 0.00 mm nominal flank clearance; common cavity retains its unmodified 0.50 mm depth room and original profile. Print with installed top facing up; no identification dots in production exports. |
-| 12C single-tooth and original C wall | 0.06 mm per flank C dovetail fit, unmodified C blind latch pocket and pad; single 12.80 mm-wide tooth, 0.74 mm CAD retaining shelf, 2.80 mm outer face; measured nominal slicer envelopes retain a flat 0.80 mm shoulder across four 0.20 mm layers in the test. The snap shoulder requires material flex during seating; preview is not a force simulation. Exterior-face-down printing retains supports for the far lip and none near the tested hook. |
+| 12C single-tooth and original C wall | 0.12 mm per flank snap-key dovetail clearance (four-dot fit), unmodified original C blind latch pocket and pad; single 12.80 mm-wide tooth, 0.74 mm CAD retaining shelf, 2.80 mm outer face; measured nominal slicer envelopes retain a flat 0.80 mm shoulder across four 0.20 mm layers in the test. The snap shoulder requires material flex during seating; preview is not a force simulation. Exterior-face-down printing retains supports for the far lip and none near the tested hook. |
 
 Shorter custom pitches shorten the Hex B axial profile within the available
 reach. All join profile constants are in `src/geometry.js` and
@@ -114,8 +116,8 @@ reach. All join profile constants are in `src/geometry.js` and
 The original test geometry is for a lipped 42 mm high, 42 mm pitch bin. Other
 heights use their corresponding rail and the same lower snap dimensions where
 the lower web and floor footprint fit. Short rails, narrow pitches, and walls
-with a large scoop use a matching sliding key rather than forcing the snap into
-an untested envelope. Very low walls continue to omit the wall keys. Other
+with a large scoop use the matching 0.06 mm per flank sliding key rather than
+forcing the snap into an untested envelope. Very low walls continue to omit the wall keys. Other
 printer profiles and nonstandard bin sizes are not physical fit tests.
 
 The regression fixtures in `tests/fixtures/approved-joins` are rounded meshes
