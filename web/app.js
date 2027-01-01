@@ -802,13 +802,15 @@ const actions = {
   new: () => replaceProject({ ...blank(), printer: { ...state.project.printer } }, "New drawer. Undo brings the last one back."),
   example: () => replaceProject(exampleProject(blank()), "Example drawer opened."),
   download: async (e) => {
-    const { picked, project } = job;
+    const owner = job;
+    const { picked, project } = owner;
     e.disabled = true;
     try {
       const files = await Promise.all(picked.map(async (f) => (f.plan ? { name: f.name, bytes: await bambuProject(f.plan) } : f)));
       if (files.length === 1) download(files[0].bytes, files[0].name, files[0].name.endsWith("json") ? "application/json" : files[0].name.endsWith("3mf") ? "model/3mf" : "model/stl");
       else await zip(files, `${fileName(project.name)}.zip`);
-      $("print").close();
+      // An older export may finish after Print files was dismissed and reopened.
+      if (job === owner && $("print").open) $("print").close();
       toast("Download started.");
     } catch (error) { console.error(error); e.disabled = false; toast("The download failed. Check your connection and try again."); }
   },
